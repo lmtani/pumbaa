@@ -34,6 +34,7 @@ type KeyMap struct {
 	NextMatch      key.Binding
 	PrevMatch      key.Binding
 	Cost           key.Binding
+	Upstream       key.Binding
 }
 
 // DefaultKeyMap returns the default key bindings.
@@ -159,6 +160,10 @@ func DefaultKeyMap() KeyMap {
 			key.WithKeys("$"),
 			key.WithHelp("$", "cost by task"),
 		),
+		Upstream: key.NewBinding(
+			key.WithKeys("u"),
+			key.WithHelp("u", "jump to what it waited for"),
+		),
 	}
 }
 
@@ -175,7 +180,7 @@ func (k KeyMap) FullHelp() [][]key.Binding {
 		{k.Details, k.ExpandAll, k.CollapseAll},
 		{k.ExpandFailures, k.NextFailure, k.PrevFailure, k.Watch, k.FailureSummary},
 		{k.Home, k.End, k.PageUp, k.PageDown},
-		{k.NextMatch, k.PrevMatch, k.ErrorDetail, k.Cost},
+		{k.NextMatch, k.PrevMatch, k.ErrorDetail, k.Cost, k.Upstream},
 		{k.Copy, k.Chat, k.SplitNarrow, k.SplitWiden},
 		{k.Help, k.Quit},
 	}

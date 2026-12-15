@@ -43,6 +43,10 @@ func (m Model) openWorkflowTimeline(node *TreeNode) (tea.Model, tea.Cmd) {
 	m.activeModal = ModalGlobalTimeline
 	m.timelineWorkflowID = id
 	m.timelineSubject = meta
+	m.timelineKey = ""
+	if node.Type == NodeTypeSubWorkflow {
+		m.timelineKey = treeNodeKey(node)
+	}
 	m.timelineTitle = node.Name
 	if meta != nil && meta.Name != "" {
 		m.timelineTitle = meta.Name
@@ -91,7 +95,7 @@ func (m Model) timelineData() *timeline {
 		return nil
 	}
 	resolve := func(c workflow.Call) *WorkflowMetadata { return loaded[c.SubWorkflowID] }
-	return buildTimeline(subject, resolve, m.timelineSort, time.Now())
+	return buildTimeline(subject, m.timelineKey, resolve, m.timelineSort, time.Now())
 }
 
 // loadedWorkflows indexes by ID every workflow loaded anywhere: the root, the
@@ -153,6 +157,8 @@ func (m Model) handleTimelineLoaded(msg timelineLoadedMsg) (tea.Model, tea.Cmd) 
 			m.timelineExpanded = make(map[string]*WorkflowMetadata)
 		}
 		m.timelineExpanded[msg.workflowID] = msg.metadata
+		m.refreshDependencies() // the expanded metadata refines the graph too
+		m.updateDetailsContent()
 	}
 	if m.activeModal != ModalGlobalTimeline {
 		return m, nil
@@ -171,7 +177,7 @@ func (m *Model) resetTimelineCache() {
 // fixed header with the time axis, and the rows in the scrolling viewport.
 func (m *Model) renderTimelineContent(tl *timeline) {
 	width := m.width - 10
-	header, body := renderTimeline(tl, width, m.timelineNote(tl))
+	header, body := renderTimeline(tl, width, m.timelineNote(tl), m.timelineCriticalPath())
 	m.timelineHeader = header
 	m.timelineViewport.Width = width
 	m.timelineViewport.Height = max(1, m.height-timelineModalChrome-lipgloss.Height(header))
@@ -199,6 +205,9 @@ func (m Model) renderGlobalTimelineModal() string {
 	if m.timelineSort == timelineByDuration {
 		order = "longest first"
 	}
+	if m.timelineCritical {
+		order += " · critical path"
+	}
 	title := lipgloss.JoinVertical(lipgloss.Left,
 		lipgloss.JoinHorizontal(lipgloss.Top,
 			titleStyle.UnsetMarginBottom().Render("Timeline: "+m.timelineTitle),
@@ -208,7 +217,7 @@ func (m Model) renderGlobalTimelineModal() string {
 		truncateLinesToWidth(m.timelineHeader, m.timelineViewport.Width),
 		renderModalViewportContent(m.timelineViewport.View(), m.timelineViewport.Width, false, ""),
 	)
-	footer := m.modalFooterWithHints("↑↓ scroll", "PgUp/PgDn page", "s sort", "esc close")
+	footer := m.modalFooterWithHints("↑↓ scroll", "PgUp/PgDn page", "s sort", "c critical path", "esc close")
 	return m.renderStandardModal(title, content, footer)
 }
 
@@ -221,6 +230,11 @@ func (m Model) handleGlobalTimelineModalKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd
 		}
 		m.renderTimelineContent(m.timelineData())
 		m.timelineViewport.GotoTop()
+		return m, nil
+	}
+	if msg.String() == "c" {
+		m.timelineCritical = !m.timelineCritical
+		m.renderTimelineContent(m.timelineData())
 		return m, nil
 	}
 	actions := viewportModalActions{
@@ -251,7 +265,7 @@ func (l timelineLayout) barOffset() int {
 
 // renderTimeline returns the fixed header (summary, legend, note, axis) and
 // the scrolling body with one line per row.
-func renderTimeline(tl *timeline, width int, note string) (header, body string) {
+func renderTimeline(tl *timeline, width int, note string, critical *criticalHighlight) (header, body string) {
 	if tl == nil {
 		if note == "" {
 			note = mutedStyle.Render("Subworkflow not loaded")
@@ -263,6 +277,10 @@ func renderTimeline(tl *timeline, width int, note string) (header, body string) 
 	hb.WriteString(mutedStyle.Render(timelineSummary(tl, width)))
 	hb.WriteString("\n")
 	hb.WriteString(timelineLegend())
+	if critical != nil {
+		hb.WriteString("\n")
+		hb.WriteString(timelineCriticalSummary(critical))
+	}
 	if note != "" {
 		hb.WriteString("\n")
 		hb.WriteString(note)
@@ -284,7 +302,7 @@ func renderTimeline(tl *timeline, width int, note string) (header, body string) 
 
 	var bb strings.Builder
 	walkTimeline(tl.rows, 0, func(r *timelineRow, depth int) {
-		bb.WriteString(l.line(r, depth))
+		bb.WriteString(l.line(r, depth, critical != nil && !critical.holds(r)))
 		bb.WriteString("\n")
 	})
 	return hb.String(), strings.TrimSuffix(bb.String(), "\n")
@@ -346,27 +364,35 @@ var (
 	timelineBgStyle        = lipgloss.NewStyle().Foreground(borderColor)
 	timelineLostStyle      = lipgloss.NewStyle().Foreground(common.WarningColor)
 	timelineGroupStyle     = lipgloss.NewStyle().Foreground(primaryColor)
+	timelineDimStyle       = lipgloss.NewStyle().Foreground(borderColor)
 )
 
-func (l timelineLayout) line(r *timelineRow, depth int) string {
+// line renders one row; a dimmed row (off a highlighted critical path) is
+// drawn entirely in the muted color so the path stands out.
+func (l timelineLayout) line(r *timelineRow, depth int, dimmed bool) string {
 	nameStyle := modalValueStyle
 	if r.subworkflow {
 		nameStyle = timelineGroupNameStyle
+	}
+	iconStyle := common.StatusStyle(r.status)
+	durStyle := lipgloss.NewStyle()
+	if dimmed {
+		nameStyle, iconStyle, durStyle = timelineDimStyle, timelineDimStyle, timelineDimStyle
 	}
 	end := r.end.Format(l.clock)
 	clock := r.start.Format(l.clock) + "→" + end
 
 	var sb strings.Builder
-	sb.WriteString(common.StatusStyle(r.status).Render(common.StatusIcon(r.status)))
+	sb.WriteString(iconStyle.Render(common.StatusIcon(r.status)))
 	sb.WriteString(" ")
 	sb.WriteString(nameStyle.Render(common.PadRight(rowLabel(r, depth), l.nameW)))
 	sb.WriteString("  ")
-	sb.WriteString(common.PadLeft(formatDurationCompact(r.duration()), timelineDurWidth))
+	sb.WriteString(durStyle.Render(common.PadLeft(formatDurationCompact(r.duration()), timelineDurWidth)))
 	sb.WriteString("  ")
 	sb.WriteString(mutedStyle.Render(clock))
 	sb.WriteString(" ")
 	sb.WriteString(mutedStyle.Render("│"))
-	sb.WriteString(l.bar(r))
+	sb.WriteString(l.bar(r, dimmed))
 	sb.WriteString(mutedStyle.Render("│"))
 	return sb.String()
 }
@@ -381,7 +407,7 @@ const (
 
 // bar draws a row against the shared axis: █ where an attempt that counted
 // ran, ▒ where only retried attempts did, ━ for a subworkflow's span.
-func (l timelineLayout) bar(r *timelineRow) string {
+func (l timelineLayout) bar(r *timelineRow, dimmed bool) string {
 	cells := make([]int, l.barW)
 	paint := func(start, end time.Time, kind int) {
 		from, to := l.col(start), l.col(end)
@@ -412,23 +438,50 @@ func (l timelineLayout) bar(r *timelineRow) string {
 		for j < len(cells) && cells[j] == cells[i] {
 			j++
 		}
-		sb.WriteString(renderCells(cells[i], j-i, r.status))
+		if dimmed && cells[i] != cellIdle {
+			sb.WriteString(timelineDimStyle.Render(strings.Repeat(cellGlyph(cells[i]), j-i)))
+		} else {
+			sb.WriteString(renderCells(cells[i], j-i, r.status))
+		}
 		i = j
 	}
 	return sb.String()
 }
 
 func renderCells(kind, n int, status string) string {
+	glyphs := strings.Repeat(cellGlyph(kind), n)
 	switch kind {
 	case cellRan:
-		return common.StatusStyle(status).Render(strings.Repeat("█", n))
+		return common.StatusStyle(status).Render(glyphs)
 	case cellLost:
-		return timelineLostStyle.Render(strings.Repeat("▒", n))
+		return timelineLostStyle.Render(glyphs)
 	case cellGroup:
-		return timelineGroupStyle.Render(strings.Repeat("━", n))
+		return timelineGroupStyle.Render(glyphs)
 	default:
-		return timelineBgStyle.Render(strings.Repeat("·", n))
+		return timelineBgStyle.Render(glyphs)
 	}
+}
+
+func cellGlyph(kind int) string {
+	switch kind {
+	case cellRan:
+		return "█"
+	case cellLost:
+		return "▒"
+	case cellGroup:
+		return "━"
+	default:
+		return "·"
+	}
+}
+
+// timelineCriticalSummary is the header line of a highlighted critical path.
+func timelineCriticalSummary(h *criticalHighlight) string {
+	if h.steps == 0 {
+		return mutedStyle.Render("Critical path: no dependency data")
+	}
+	return timelineGroupNameStyle.Render("Critical path: ") + mutedStyle.Render(fmt.Sprintf("%s running · %s waiting between steps · %s",
+		formatDurationCompact(h.running), formatDurationCompact(h.waiting), countLabel(h.steps, "step", "steps")))
 }
 
 // col maps a time to a bar column; the end of the axis maps to barW.

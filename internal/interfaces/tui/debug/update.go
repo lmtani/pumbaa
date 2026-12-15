@@ -178,7 +178,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			tree.AddSubWorkflowChildren(node, msg.metadata, node.Depth+1)
 			node.Expanded = true
 			cmds = append(cmds, m.restoreWatchStateInSubtree(node)...)
+			m.refreshDependencies() // before the details re-render below
 			m.updateSearchFilter()
+			if m.depJump != nil {
+				m.statusMessage = "" // the "Loading..." of the jump being resumed
+				cmds = append(cmds, m.followJump(*m.depJump))
+			}
 		}
 		if m.failureExpandActive {
 			cmds = append(cmds, m.continueFailureExpansion())
@@ -188,6 +193,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case subWorkflowErrorMsg:
 		m.isLoading = false
 		m.loadingMessage = ""
+		m.depJump = nil
 		m.lastError = msg.err.Error()
 		m.setStatusMessage(fmt.Sprintf("Error loading subworkflow: %s", common.Truncate(msg.err.Error(), 60)))
 		if m.failureExpandActive {
@@ -463,6 +469,9 @@ func (m Model) handleMainKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case key.Matches(msg, m.keys.PrevFailure):
 		return m, m.jumpToFailure(false)
+
+	case key.Matches(msg, m.keys.Upstream):
+		return m, m.jumpUpstream()
 
 	case key.Matches(msg, m.keys.Watch):
 		return m.toggleWatch()

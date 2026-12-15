@@ -40,6 +40,9 @@ type timelineRow struct {
 	pending     int  // subworkflow instances whose metadata is not loaded
 	spans       []timelineSpan
 	children    []*timelineRow
+	// keys are the execution keys of the row's final attempts (see
+	// workflow.ExecutionKey), which tie it to the dependency graph.
+	keys []string
 }
 
 func (r *timelineRow) duration() time.Duration { return r.end.Sub(r.start) }
@@ -70,14 +73,16 @@ type timeline struct {
 type subworkflowResolver func(call workflow.Call) *WorkflowMetadata
 
 // buildTimeline lays out wf's calls, descending into every subworkflow resolve
-// can produce. Calls that have not ended are drawn up to now.
-func buildTimeline(wf *WorkflowMetadata, resolve subworkflowResolver, by timelineSort, now time.Time) *timeline {
+// can produce. key is wf's own execution key ("" for the root workflow), from
+// which the rows' keys are built. Calls that have not ended are drawn up to
+// now.
+func buildTimeline(wf *WorkflowMetadata, key string, resolve subworkflowResolver, by timelineSort, now time.Time) *timeline {
 	tl := &timeline{start: wf.Start, end: wf.End}
 	if !tl.start.IsZero() && tl.end.IsZero() {
 		tl.end = now
 	}
 	b := timelineBuilder{resolve: resolve, now: now, tl: tl}
-	tl.rows = b.rows([]*WorkflowMetadata{wf})
+	tl.rows = b.rows([]timelineInstance{{wf: wf, key: key}})
 	for _, r := range tl.rows {
 		if tl.start.IsZero() || r.start.Before(tl.start) {
 			tl.start = r.start
@@ -96,6 +101,13 @@ type timelineBuilder struct {
 	tl      *timeline
 }
 
+// timelineInstance is one run of a (sub)workflow whose calls make a level of
+// rows, with its execution key.
+type timelineInstance struct {
+	wf  *WorkflowMetadata
+	key string
+}
+
 // shardKey identifies one execution of a call across the merged workflow
 // instances: the same shard index in two instances is two executions.
 type shardKey struct {
@@ -104,10 +116,10 @@ type shardKey struct {
 }
 
 // rows merges the calls of every workflow instance into one level of rows.
-func (b timelineBuilder) rows(instances []*WorkflowMetadata) []*timelineRow {
+func (b timelineBuilder) rows(instances []timelineInstance) []*timelineRow {
 	byName := make(map[string]map[shardKey][]workflow.Call)
-	for i, wf := range instances {
-		for name, calls := range wf.Calls {
+	for i, inst := range instances {
+		for name, calls := range inst.wf.Calls {
 			if byName[name] == nil {
 				byName[name] = make(map[shardKey][]workflow.Call)
 			}
@@ -120,7 +132,7 @@ func (b timelineBuilder) rows(instances []*WorkflowMetadata) []*timelineRow {
 
 	rows := make([]*timelineRow, 0, len(byName))
 	for name, executions := range byName {
-		if row := b.row(name, executions); row != nil {
+		if row := b.row(name, executions, instances); row != nil {
 			rows = append(rows, row)
 		}
 	}
@@ -130,10 +142,11 @@ func (b timelineBuilder) rows(instances []*WorkflowMetadata) []*timelineRow {
 // row builds the line of one call. Every attempt that started is drawn; the
 // last attempt of each execution decides the status, the rest are lost time.
 // Returns nil when no attempt has started yet.
-func (b timelineBuilder) row(callName string, executions map[shardKey][]workflow.Call) *timelineRow {
+func (b timelineBuilder) row(callName string, executions map[shardKey][]workflow.Call, instances []timelineInstance) *timelineRow {
 	row := &timelineRow{name: callTaskName(callName), cached: true}
 	var finals []workflow.Call
-	for _, attempts := range executions {
+	var finalKeys []string
+	for sk, attempts := range executions {
 		final := attempts[0]
 		for _, a := range attempts[1:] {
 			if a.Attempt > final.Attempt {
@@ -159,6 +172,7 @@ func (b timelineBuilder) row(callName string, executions map[shardKey][]workflow
 		}
 		if started {
 			finals = append(finals, final)
+			finalKeys = append(finalKeys, workflow.ExecutionKey(instances[sk.instance].key, callName, sk.shard))
 			row.cached = row.cached && final.CacheHit
 		}
 	}
@@ -167,6 +181,7 @@ func (b timelineBuilder) row(callName string, executions map[shardKey][]workflow
 	}
 
 	row.instances = len(finals)
+	row.keys = finalKeys
 	row.status = tree.AggregateStatus(finals)
 	b.tl.retried += row.retried
 
@@ -178,10 +193,10 @@ func (b timelineBuilder) row(callName string, executions map[shardKey][]workflow
 	row.subworkflow = true
 	row.cached = false // a subworkflow call is never a cache hit itself
 	b.tl.subworkflows += len(finals)
-	var subs []*WorkflowMetadata
-	for _, f := range finals {
+	var subs []timelineInstance
+	for i, f := range finals {
 		if sub := b.subworkflowOf(f); sub != nil {
-			subs = append(subs, sub)
+			subs = append(subs, timelineInstance{wf: sub, key: finalKeys[i]})
 		} else {
 			row.pending++
 		}

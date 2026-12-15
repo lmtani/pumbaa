@@ -103,6 +103,7 @@ func (m *Model) applyRefreshedMetadata(wf *WorkflowMetadata) ([]string, []tea.Cm
 	m.costBreakdown = nil
 	m.costError = ""
 	m.resetTimelineCache()
+	m.refreshDependencies()
 
 	var changes []string
 	var cmds []tea.Cmd
