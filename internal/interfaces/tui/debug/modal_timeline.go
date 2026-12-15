@@ -379,8 +379,8 @@ func (l timelineLayout) line(r *timelineRow, depth int, dimmed bool) string {
 	if dimmed {
 		nameStyle, iconStyle, durStyle = timelineDimStyle, timelineDimStyle, timelineDimStyle
 	}
-	end := r.end.Format(l.clock)
-	clock := r.start.Format(l.clock) + "→" + end
+	end := r.end.Local().Format(l.clock)
+	clock := r.start.Local().Format(l.clock) + "→" + end
 
 	var sb strings.Builder
 	sb.WriteString(iconStyle.Render(common.StatusIcon(r.status)))
@@ -499,7 +499,7 @@ func (l timelineLayout) col(t time.Time) int {
 func timelineSummary(tl *timeline, width int) string {
 	parts := []string{
 		formatDurationCompact(tl.end.Sub(tl.start)),
-		tl.start.Format("02 Jan 15:04") + " → " + tl.end.Format("02 Jan 15:04"),
+		tl.start.Local().Format("02 Jan 15:04") + " → " + tl.end.Local().Format("02 Jan 15:04"),
 	}
 	if tl.subworkflows > 0 {
 		parts = append(parts, countLabel(tl.subworkflows, "subworkflow run", "subworkflow runs"))
@@ -538,6 +538,21 @@ var timelineTickSteps = []time.Duration{
 // ticks on round times, at the smallest interval whose labels do not collide.
 // A tick at midnight is labeled with the date, so a run crossing days reads
 // unambiguously.
+// firstTick is the first multiple of step at or after start, counted on the
+// local clock from start's local midnight, so ticks fall on round local times
+// whatever the zone's offset. time.Truncate counts from UTC instead: in a
+// -03:00 zone a day step would tick at 21:00, and a +05:30 one would put every
+// hourly tick on the half hour.
+func firstTick(start time.Time, step time.Duration) time.Time {
+	local := start.Local()
+	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
+	t := midnight.Add(local.Sub(midnight).Truncate(step))
+	if t.Before(local) {
+		t = t.Add(step)
+	}
+	return t
+}
+
 func timelineAxis(start time.Time, span time.Duration, width int) (labels, ruler string) {
 	const labelGap = 3
 	step := timelineTickSteps[len(timelineTickSteps)-1]
@@ -560,11 +575,7 @@ func timelineAxis(start time.Time, span time.Duration, width int) (labels, ruler
 	l := timelineLayout{axisStart: start, span: span, barW: width}
 	nextFree := 0
 	if span > 0 {
-		t := start.Truncate(step)
-		if t.Before(start) {
-			t = t.Add(step)
-		}
-		for ; !t.After(start.Add(span)); t = t.Add(step) {
+		for t := firstTick(start, step); !t.After(start.Add(span)); t = t.Add(step) {
 			c := l.col(t)
 			if c >= width {
 				break

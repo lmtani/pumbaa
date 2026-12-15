@@ -209,6 +209,7 @@ func TestSortTimelineByDurationWithinEachLevel(t *testing.T) {
 }
 
 func TestTimelineAxisTicksOnRoundTimesAndDatesMidnight(t *testing.T) {
+	inZone(t, time.UTC)
 	start := time.Date(2026, 12, 10, 18, 23, 0, 0, time.UTC)
 	labels, ruler := timelineAxis(start, 10*time.Hour, 100)
 

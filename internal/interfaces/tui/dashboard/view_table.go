@@ -71,7 +71,7 @@ func (m Model) renderWorkflowRow(wf workflow.Workflow, colWidths []int, selected
 	maxRowWidth := m.width - 6
 
 	// Submitted time (compact format: YY-MM-DD HH:MM)
-	submitted := wf.SubmittedAt.Format("06-01-02 15:04")
+	submitted := wf.SubmittedAt.Local().Format("06-01-02 15:04")
 
 	// Duration
 	duration := "-"

@@ -249,7 +249,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var rawSB strings.Builder
 		for _, entry := range msg.entries {
 			fmt.Fprintf(&rawSB, "[%s] [%s] %s\n",
-				entry.Timestamp.Format("2006-01-02 15:04:05"),
+				entry.Timestamp.Local().Format("2006-01-02 15:04:05"),
 				entry.Severity,
 				entry.Message)
 		}

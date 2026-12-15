@@ -71,7 +71,7 @@ func formatWhen(t time.Time) string {
 	if t.IsZero() {
 		return "—"
 	}
-	return t.Format("02 Jan 15:04")
+	return t.Local().Format("02 Jan 15:04")
 }
 
 // lineageSummary is the one-line verdict: how far back the results come from.

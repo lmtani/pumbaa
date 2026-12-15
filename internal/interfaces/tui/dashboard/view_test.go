@@ -189,3 +189,19 @@ func TestRememberNoteDropsAnEmptiedAnnotation(t *testing.T) {
 		t.Error("a run submitted from here stopped being remembered when its note was cleared")
 	}
 }
+
+// TestSubmittedShowsOnTheLocalClock: Cromwell reports times in UTC; the table
+// shows them on the local clock, as the run history modal beside it does.
+func TestSubmittedShowsOnTheLocalClock(t *testing.T) {
+	old := time.Local
+	time.Local = time.FixedZone("-03", -3*60*60)
+	t.Cleanup(func() { time.Local = old })
+
+	m := testModel(120, 30)
+	m.workflows[0].SubmittedAt = time.Date(2026, 12, 10, 18, 23, 0, 0, time.UTC)
+	m.allWorkflows = m.workflows
+
+	if view := m.View(); !strings.Contains(view, "26-12-10 15:23") || strings.Contains(view, "26-12-10 18:23") {
+		t.Errorf("the submitted time should read 15:23 at -03:00:\n%s", view)
+	}
+}

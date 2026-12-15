@@ -120,7 +120,7 @@ func renderReferenceChoice(p *presenter.Presenter, e *workflow.AmbiguousReferenc
 			marker = "→"
 		}
 		p.Print("  %s %s  %s  %s\n", marker, candidate.ID,
-			candidate.End.Format("2006-01-02 15:04"), describeDistance(candidate))
+			candidate.End.Local().Format("2006-01-02 15:04"), describeDistance(candidate))
 	}
 	if hidden := len(e.Candidates) - len(shown); hidden > 0 {
 		p.Print("    …and %d older run(s), all differing more than those above\n", hidden)
