@@ -86,38 +86,41 @@ func (m Model) workflowMetaFor(node *TreeNode) *WorkflowMetadata {
 // Workflow/subworkflow quick actions
 
 func (m Model) openWorkflowInputs(node *TreeNode) (tea.Model, tea.Cmd) {
-	meta := m.workflowMetaFor(node)
-	if meta.SubmittedInputs == "" {
+	title, values, raw := m.workflowInputs(node)
+	if len(values) == 0 && raw == "" {
 		m.setStatusMessage("No inputs available")
 		return m, getClearStatusCmd()
 	}
 	m.activeModal = ModalInputs
+	m.workflowModalTitle = title
 	m.inputsModalViewport = viewport.New(m.width-10, m.height-8)
-	m.inputsModalViewport.SetContent(m.formatWorkflowInputsForModal())
+	m.inputsModalViewport.SetContent(m.formatValuesForModal(values, raw))
 	return m, nil
 }
 
 func (m Model) openWorkflowOutputs(node *TreeNode) (tea.Model, tea.Cmd) {
-	meta := m.workflowMetaFor(node)
-	if len(meta.Outputs) == 0 {
+	title, values := m.workflowOutputs(node)
+	if len(values) == 0 {
 		m.setStatusMessage("No outputs available")
 		return m, getClearStatusCmd()
 	}
 	m.activeModal = ModalOutputs
+	m.workflowModalTitle = title
 	m.outputsModalViewport = viewport.New(m.width-10, m.height-8)
-	m.outputsModalViewport.SetContent(m.formatWorkflowOutputsForModal())
+	m.outputsModalViewport.SetContent(m.formatValuesForModal(values, ""))
 	return m, nil
 }
 
 func (m Model) openWorkflowOptions(node *TreeNode) (tea.Model, tea.Cmd) {
-	meta := m.workflowMetaFor(node)
-	if meta.SubmittedOptions == "" {
+	title, values, raw := m.workflowOptions(node)
+	if len(values) == 0 && raw == "" {
 		m.setStatusMessage("No options available")
 		return m, getClearStatusCmd()
 	}
 	m.activeModal = ModalOptions
+	m.workflowModalTitle = title
 	m.optionsModalViewport = viewport.New(m.width-10, m.height-8)
-	m.optionsModalViewport.SetContent(m.formatOptionsForModal())
+	m.optionsModalViewport.SetContent(m.formatValuesForModal(values, raw))
 	return m, nil
 }
 

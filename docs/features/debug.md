@@ -73,9 +73,9 @@ Quick actions are context-sensitive and depend on the selected node type. Press 
 
 | Key | Action | Description |
 |:---:|--------|-------------|
-| ++1++ | **Inputs** | Open modal with workflow inputs |
-| ++2++ | **Outputs** | Open modal with workflow outputs |
-| ++3++ | **Options** | View submitted workflow options |
+| ++1++ | **Inputs** | The inputs file as submitted; on a subworkflow, the inputs its call received |
+| ++2++ | **Outputs** | Workflow outputs; on a subworkflow, the outputs of its call |
+| ++3++ | **Options** | Submitted workflow options (a subworkflow runs with the root's) |
 | ++4++ | **Timeline** | Open the timeline modal (Gantt of tasks and subworkflows) |
 | ++5++ | **Workflow Log** | Load and display workflow log |
 
