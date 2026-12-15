@@ -1,7 +1,6 @@
 package debug
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -13,14 +12,6 @@ import (
 	"github.com/lmtani/pumbaa/internal/domain/workflow"
 	"github.com/lmtani/pumbaa/internal/interfaces/tui/common"
 )
-
-// timelineLoadedMsg carries the fully expanded metadata of a workflow, fetched
-// so the timeline can draw the subworkflows the tree has not loaded.
-type timelineLoadedMsg struct {
-	workflowID string
-	metadata   *WorkflowMetadata
-	err        error
-}
 
 const (
 	timelineNameMinWidth = 16
@@ -37,7 +28,7 @@ const (
 // openWorkflowTimeline opens the timeline of a workflow or subworkflow node.
 // Subworkflows are drawn as groups of their own calls, however deep; when some
 // of them have not been loaded, the expanded metadata is fetched in the
-// background (one call) and swapped in, as the cost modal does.
+// background (one call, shared with the cost breakdown) and swapped in.
 func (m Model) openWorkflowTimeline(node *TreeNode) (tea.Model, tea.Cmd) {
 	id, meta := m.timelineSubjectOf(node)
 	m.activeModal = ModalGlobalTimeline
@@ -51,7 +42,7 @@ func (m Model) openWorkflowTimeline(node *TreeNode) (tea.Model, tea.Cmd) {
 	if meta != nil && meta.Name != "" {
 		m.timelineTitle = meta.Name
 	}
-	m.timelineError = ""
+	m.retryExpanded(id)
 	m.timelineViewport = viewport.New(m.width-10, m.height-8)
 	return m.showTimeline()
 }
@@ -75,9 +66,8 @@ func (m Model) timelineSubjectOf(node *TreeNode) (string, *WorkflowMetadata) {
 func (m Model) showTimeline() (Model, tea.Cmd) {
 	tl := m.timelineData()
 	var cmd tea.Cmd
-	if m.timelineNeedsFetch(tl) {
-		m.timelineLoading = m.timelineWorkflowID
-		cmd = m.fetchTimelineMetadata(m.timelineWorkflowID)
+	if tl == nil || tl.pending > 0 {
+		cmd = m.requestExpanded(m.timelineWorkflowID)
 	}
 	m.renderTimelineContent(tl)
 	return m, cmd
@@ -100,8 +90,8 @@ func (m Model) timelineData() *timeline {
 
 // loadedWorkflows indexes by ID every workflow loaded anywhere: the root, the
 // subworkflows the tree fetched on demand (they live on the tree's own copies
-// of the calls, not in the root metadata) and the expanded metadata fetched
-// for the timeline, which wins as the most complete.
+// of the calls, not in the root metadata) and the expanded metadata, which
+// wins as the most complete.
 func (m Model) loadedWorkflows() map[string]*WorkflowMetadata {
 	loaded := make(map[string]*WorkflowMetadata)
 	indexWorkflows(m.metadata, loaded)
@@ -112,65 +102,10 @@ func (m Model) loadedWorkflows() map[string]*WorkflowMetadata {
 			}
 		}
 	}
-	for _, wf := range m.timelineExpanded {
+	for _, wf := range m.expanded.byID {
 		indexWorkflows(wf, loaded)
 	}
 	return loaded
-}
-
-func (m Model) timelineNeedsFetch(tl *timeline) bool {
-	if m.fetcher == nil || m.timelineWorkflowID == "" || m.timelineLoading != "" || m.timelineError != "" {
-		return false
-	}
-	if _, fetched := m.timelineExpanded[m.timelineWorkflowID]; fetched {
-		return false
-	}
-	return tl == nil || tl.pending > 0
-}
-
-func (m Model) fetchTimelineMetadata(workflowID string) tea.Cmd {
-	fetcher := m.fetcher
-	return func() tea.Msg {
-		data, err := fetcher.GetRawMetadataWithOptions(context.Background(), workflowID, true)
-		if err != nil {
-			return timelineLoadedMsg{workflowID: workflowID, err: err}
-		}
-		wf, err := fetcher.ParseMetadata(data)
-		if err != nil {
-			return timelineLoadedMsg{workflowID: workflowID, err: err}
-		}
-		return timelineLoadedMsg{workflowID: workflowID, metadata: wf}
-	}
-}
-
-func (m Model) handleTimelineLoaded(msg timelineLoadedMsg) (tea.Model, tea.Cmd) {
-	if m.timelineLoading == msg.workflowID {
-		m.timelineLoading = ""
-	}
-	if msg.err != nil {
-		m.lastError = msg.err.Error()
-		if msg.workflowID == m.timelineWorkflowID {
-			m.timelineError = msg.err.Error()
-		}
-	} else {
-		if m.timelineExpanded == nil {
-			m.timelineExpanded = make(map[string]*WorkflowMetadata)
-		}
-		m.timelineExpanded[msg.workflowID] = msg.metadata
-		m.refreshDependencies() // the expanded metadata refines the graph too
-		m.updateDetailsContent()
-	}
-	if m.activeModal != ModalGlobalTimeline {
-		return m, nil
-	}
-	return m.showTimeline()
-}
-
-// resetTimelineCache drops the expanded metadata fetched for the timeline: it
-// described the previous snapshot of a workflow being watched.
-func (m *Model) resetTimelineCache() {
-	m.timelineExpanded = nil
-	m.timelineError = ""
 }
 
 // renderTimelineContent lays the timeline out for the current modal size: a
@@ -186,10 +121,10 @@ func (m *Model) renderTimelineContent(tl *timeline) {
 
 func (m Model) timelineNote(tl *timeline) string {
 	switch {
-	case m.timelineLoading != "" && m.timelineLoading == m.timelineWorkflowID:
+	case m.expanded.isLoading(m.timelineWorkflowID):
 		return infoNoteStyle.Render("⏳ Loading subworkflows...")
-	case m.timelineError != "":
-		return errorStyle.Render("Could not load subworkflows: " + m.timelineError)
+	case m.expanded.failure(m.timelineWorkflowID) != "":
+		return errorStyle.Render("Could not load subworkflows: " + m.expanded.failure(m.timelineWorkflowID))
 	case tl != nil && tl.pending > 0:
 		note := fmt.Sprintf("%d subworkflow run(s) not loaded", tl.pending)
 		if m.fetcher == nil {

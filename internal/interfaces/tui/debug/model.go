@@ -126,18 +126,12 @@ type Model struct {
 
 	// Timeline modal state (4 on a workflow/subworkflow). The rows scroll in
 	// the viewport under a fixed header holding the time axis.
-	// timelineExpanded keeps the fully expanded metadata fetched so the
-	// subworkflows the tree never loaded are drawn too, by workflow ID; a
-	// watch refresh drops it.
 	timelineViewport   viewport.Model
 	timelineHeader     string
 	timelineTitle      string
 	timelineWorkflowID string
 	timelineSubject    *WorkflowMetadata // nil for a subworkflow not loaded yet
 	timelineSort       timelineSort
-	timelineExpanded   map[string]*WorkflowMetadata
-	timelineLoading    string // workflow ID being fetched, "" when idle
-	timelineError      string
 	timelineKey        string // execution key of the workflow shown, "" for the root
 	timelineCritical   bool   // highlight the critical path (c)
 
@@ -185,12 +179,12 @@ type Model struct {
 	lastError          string
 	errorModalViewport viewport.Model
 
-	// Cost breakdown modal state ($ key). costBreakdown caches the complete
-	// breakdown (all subworkflows included) once fetched; nil until then.
-	costViewport  viewport.Model
-	costBreakdown *workflow.CostBreakdown
-	costLoading   bool
-	costError     string
+	// Cost breakdown modal state ($ key).
+	costViewport viewport.Model
+
+	// The fully expanded metadata, shared by the cost breakdown, the
+	// timeline and the dependencies (expanded.go).
+	expanded expandedCache
 
 	// Components
 	keys           KeyMap

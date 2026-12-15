@@ -156,7 +156,7 @@ Press ++4++ on a **Workflow** or **SubWorkflow** node to open the timeline modal
 - ++s++ switches between **execution order** (by start) and **longest first** (within each level)
 - ++c++ highlights the **critical path** (see [Task Dependencies](#task-dependencies)) and dims everything else
 
-Subworkflows not yet loaded in the tree are fetched in the background (one request for the expanded metadata), as the cost modal does. Offline (`--file`), the ones missing from the file are shown as *not loaded*: open the run with `--id`, or save its metadata with `expandSubWorkflows=true`.
+Subworkflows not yet loaded in the tree are fetched in the background (one request for the expanded metadata, shared with the cost modal: whichever opens first fetches it, and the other reuses it until the next watch refresh). Offline (`--file`), the ones missing from the file are shown as *not loaded*: open the run with `--id`, or save its metadata with `expandSubWorkflows=true`.
 
 !!! tip "Zooming in"
     The workflow's timeline puts every level on the whole run's clock. Navigate to a subworkflow node and press ++4++ to see its timeline on its own, its span filling the axis.
@@ -170,7 +170,7 @@ The tree shows how tasks depend on each other, inferred from the run itself: a t
 - **On the workflow** (and on a loaded subworkflow), *Critical path* lists the chain of tasks that set when it ended: each one was waiting for the previous. Making anything off this path faster does not end the run sooner.
 - ++u++ jumps to what the selected task waited for. On the workflow it jumps to the task that ended last, so pressing it again and again walks the critical path back from the end. Subworkflows on the way are loaded as needed.
 
-The links are as fine as what is loaded: a subworkflow not loaded yet counts as one step, and loading it (or opening the timeline, which fetches everything) refines them. Two limits: values that are not files (a sample name, a number) are not followed, and a task that has not started yet has no recorded inputs.
+The links are as fine as what is loaded: a subworkflow not loaded yet counts as one step, and loading it (or opening the timeline or the cost breakdown, which fetch everything) refines them. Two limits: values that are not files (a sample name, a number) are not followed, and a task that has not started yet has no recorded inputs.
 
 ## :material-currency-usd: Cost Breakdown
 

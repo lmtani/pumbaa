@@ -382,7 +382,7 @@ func TestWatchRefreshDropsTheFetchedTimelineMetadata(t *testing.T) {
 
 	m.applyRefreshedMetadata(root)
 
-	if m.timelineExpanded != nil {
+	if m.expanded.byID != nil {
 		t.Error("the expanded metadata described the previous snapshot and should be dropped")
 	}
 }

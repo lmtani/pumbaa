@@ -98,11 +98,9 @@ func (m *Model) applyRefreshedMetadata(wf *WorkflowMetadata) ([]string, []tea.Cm
 	m.metadata = wf
 	m.preemption = wf.CalculatePreemptionSummary()
 	m.tree = tree.BuildTree(wf)
-	// The cached cost breakdown reflected the previous snapshot; drop it so
-	// the next open recomputes (and re-fetches subworkflows if needed).
-	m.costBreakdown = nil
-	m.costError = ""
-	m.resetTimelineCache()
+	// The expanded metadata reflected the previous snapshot; drop it so the
+	// cost breakdown and the timeline fetch it again when next opened.
+	m.resetExpanded()
 	m.refreshDependencies()
 
 	var changes []string
