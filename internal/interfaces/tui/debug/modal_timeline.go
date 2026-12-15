@@ -1,199 +1,534 @@
 package debug
 
 import (
+	"context"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/lmtani/pumbaa/internal/domain/workflow"
 	"github.com/lmtani/pumbaa/internal/interfaces/tui/common"
 )
 
-// taskTimelineEntry represents a task with its timing information for the timeline
-type taskTimelineEntry struct {
-	Name     string
-	Status   string
-	Start    time.Time
-	End      time.Time
-	Duration time.Duration
+// timelineLoadedMsg carries the fully expanded metadata of a workflow, fetched
+// so the timeline can draw the subworkflows the tree has not loaded.
+type timelineLoadedMsg struct {
+	workflowID string
+	metadata   *WorkflowMetadata
+	err        error
 }
 
-// renderGlobalTimelineModal renders the global timeline modal showing all tasks sorted by duration
+const (
+	timelineNameMinWidth = 16
+	timelineNameMaxWidth = 48
+	timelineBarMinWidth  = 20
+	timelineDurWidth     = 7
+
+	// timelineModalChrome is every line of the modal outside its content:
+	// border and padding (4), title and its margin (2), the blank lines
+	// around the content (2) and the footer (1).
+	timelineModalChrome = 9
+)
+
+// openWorkflowTimeline opens the timeline of a workflow or subworkflow node.
+// Subworkflows are drawn as groups of their own calls, however deep; when some
+// of them have not been loaded, the expanded metadata is fetched in the
+// background (one call) and swapped in, as the cost modal does.
+func (m Model) openWorkflowTimeline(node *TreeNode) (tea.Model, tea.Cmd) {
+	id, meta := m.timelineSubjectOf(node)
+	m.activeModal = ModalGlobalTimeline
+	m.timelineWorkflowID = id
+	m.timelineSubject = meta
+	m.timelineTitle = node.Name
+	if meta != nil && meta.Name != "" {
+		m.timelineTitle = meta.Name
+	}
+	m.timelineError = ""
+	m.timelineViewport = viewport.New(m.width-10, m.height-8)
+	return m.showTimeline()
+}
+
+// timelineSubjectOf returns the ID of the workflow a node's timeline shows and
+// its metadata when the tree already has it (nil for an unloaded subworkflow).
+func (m Model) timelineSubjectOf(node *TreeNode) (string, *WorkflowMetadata) {
+	if node.Type == NodeTypeSubWorkflow && node.CallData != nil {
+		meta := node.CallData.SubWorkflowMetadata
+		id := node.SubWorkflowID
+		if id == "" && meta != nil {
+			id = meta.ID
+		}
+		return id, meta
+	}
+	return m.metadata.ID, m.metadata
+}
+
+// showTimeline rebuilds the open timeline and, when subworkflows it needs are
+// missing, starts fetching the expanded metadata.
+func (m Model) showTimeline() (Model, tea.Cmd) {
+	tl := m.timelineData()
+	var cmd tea.Cmd
+	if m.timelineNeedsFetch(tl) {
+		m.timelineLoading = m.timelineWorkflowID
+		cmd = m.fetchTimelineMetadata(m.timelineWorkflowID)
+	}
+	m.renderTimelineContent(tl)
+	return m, cmd
+}
+
+// timelineData builds the timeline from the most complete metadata at hand,
+// or returns nil when the workflow it shows is not loaded at all.
+func (m Model) timelineData() *timeline {
+	loaded := m.loadedWorkflows()
+	subject := m.timelineSubject
+	if wf := loaded[m.timelineWorkflowID]; wf != nil {
+		subject = wf
+	}
+	if subject == nil {
+		return nil
+	}
+	resolve := func(c workflow.Call) *WorkflowMetadata { return loaded[c.SubWorkflowID] }
+	return buildTimeline(subject, resolve, m.timelineSort, time.Now())
+}
+
+// loadedWorkflows indexes by ID every workflow loaded anywhere: the root, the
+// subworkflows the tree fetched on demand (they live on the tree's own copies
+// of the calls, not in the root metadata) and the expanded metadata fetched
+// for the timeline, which wins as the most complete.
+func (m Model) loadedWorkflows() map[string]*WorkflowMetadata {
+	loaded := make(map[string]*WorkflowMetadata)
+	indexWorkflows(m.metadata, loaded)
+	if m.tree != nil {
+		for _, n := range flattenTree(m.tree) {
+			if n.CallData != nil {
+				indexWorkflows(n.CallData.SubWorkflowMetadata, loaded)
+			}
+		}
+	}
+	for _, wf := range m.timelineExpanded {
+		indexWorkflows(wf, loaded)
+	}
+	return loaded
+}
+
+func (m Model) timelineNeedsFetch(tl *timeline) bool {
+	if m.fetcher == nil || m.timelineWorkflowID == "" || m.timelineLoading != "" || m.timelineError != "" {
+		return false
+	}
+	if _, fetched := m.timelineExpanded[m.timelineWorkflowID]; fetched {
+		return false
+	}
+	return tl == nil || tl.pending > 0
+}
+
+func (m Model) fetchTimelineMetadata(workflowID string) tea.Cmd {
+	fetcher := m.fetcher
+	return func() tea.Msg {
+		data, err := fetcher.GetRawMetadataWithOptions(context.Background(), workflowID, true)
+		if err != nil {
+			return timelineLoadedMsg{workflowID: workflowID, err: err}
+		}
+		wf, err := fetcher.ParseMetadata(data)
+		if err != nil {
+			return timelineLoadedMsg{workflowID: workflowID, err: err}
+		}
+		return timelineLoadedMsg{workflowID: workflowID, metadata: wf}
+	}
+}
+
+func (m Model) handleTimelineLoaded(msg timelineLoadedMsg) (tea.Model, tea.Cmd) {
+	if m.timelineLoading == msg.workflowID {
+		m.timelineLoading = ""
+	}
+	if msg.err != nil {
+		m.lastError = msg.err.Error()
+		if msg.workflowID == m.timelineWorkflowID {
+			m.timelineError = msg.err.Error()
+		}
+	} else {
+		if m.timelineExpanded == nil {
+			m.timelineExpanded = make(map[string]*WorkflowMetadata)
+		}
+		m.timelineExpanded[msg.workflowID] = msg.metadata
+	}
+	if m.activeModal != ModalGlobalTimeline {
+		return m, nil
+	}
+	return m.showTimeline()
+}
+
+// resetTimelineCache drops the expanded metadata fetched for the timeline: it
+// described the previous snapshot of a workflow being watched.
+func (m *Model) resetTimelineCache() {
+	m.timelineExpanded = nil
+	m.timelineError = ""
+}
+
+// renderTimelineContent lays the timeline out for the current modal size: a
+// fixed header with the time axis, and the rows in the scrolling viewport.
+func (m *Model) renderTimelineContent(tl *timeline) {
+	width := m.width - 10
+	header, body := renderTimeline(tl, width, m.timelineNote(tl))
+	m.timelineHeader = header
+	m.timelineViewport.Width = width
+	m.timelineViewport.Height = max(1, m.height-timelineModalChrome-lipgloss.Height(header))
+	m.timelineViewport.SetContent(body)
+}
+
+func (m Model) timelineNote(tl *timeline) string {
+	switch {
+	case m.timelineLoading != "" && m.timelineLoading == m.timelineWorkflowID:
+		return infoNoteStyle.Render("⏳ Loading subworkflows...")
+	case m.timelineError != "":
+		return errorStyle.Render("Could not load subworkflows: " + m.timelineError)
+	case tl != nil && tl.pending > 0:
+		note := fmt.Sprintf("%d subworkflow run(s) not loaded", tl.pending)
+		if m.fetcher == nil {
+			note += " (offline: open the run with --id, or save its metadata with expandSubWorkflows=true)"
+		}
+		return infoNoteStyle.Render(note)
+	}
+	return ""
+}
+
 func (m Model) renderGlobalTimelineModal() string {
-	title := titleStyle.Render("Tasks by Duration (longest first): " + m.globalTimelineTitle)
-
-	content := renderModalViewportContent(
-		m.globalTimelineViewport.View(),
-		m.globalTimelineViewport.Width,
-		false,
-		"",
+	order := "by start"
+	if m.timelineSort == timelineByDuration {
+		order = "longest first"
+	}
+	title := lipgloss.JoinVertical(lipgloss.Left,
+		lipgloss.JoinHorizontal(lipgloss.Top,
+			titleStyle.UnsetMarginBottom().Render("Timeline: "+m.timelineTitle),
+			mutedStyle.Render(" · "+order)),
+		"")
+	content := lipgloss.JoinVertical(lipgloss.Left,
+		truncateLinesToWidth(m.timelineHeader, m.timelineViewport.Width),
+		renderModalViewportContent(m.timelineViewport.View(), m.timelineViewport.Width, false, ""),
 	)
-
-	footer := m.timelineModalFooter()
-
+	footer := m.modalFooterWithHints("↑↓ scroll", "PgUp/PgDn page", "s sort", "esc close")
 	return m.renderStandardModal(title, content, footer)
 }
 
-// timelineModalFooter generates the footer for the timeline modal
-func (m Model) timelineModalFooter() string {
-	return m.modalFooterWithHints("↑↓ scroll", "←→ pan", "PgUp/PgDn page", "esc close")
+func (m Model) handleGlobalTimelineModalKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "s" {
+		if m.timelineSort == timelineByStart {
+			m.timelineSort = timelineByDuration
+		} else {
+			m.timelineSort = timelineByStart
+		}
+		m.renderTimelineContent(m.timelineData())
+		m.timelineViewport.GotoTop()
+		return m, nil
+	}
+	actions := viewportModalActions{
+		onClose: func(m *Model) { m.activeModal = ModalNone },
+	}
+	cmd, handled := m.handleViewportModalKeys(msg, &m.timelineViewport, actions)
+	if handled {
+		return m, cmd
+	}
+	return m, nil
 }
 
-// buildGlobalTimelineContentForMetadata builds timeline content for a specific workflow/subworkflow
-func (m Model) buildGlobalTimelineContentForMetadata(metadata *WorkflowMetadata) string {
-	entries := collectTaskTimelineEntriesFromMetadata(metadata)
+// timelineLayout holds the column widths shared by every line, so the bars of
+// all levels line up under one time axis.
+type timelineLayout struct {
+	nameW, barW int
+	clock       string // layout for the start→end column
+	axisStart   time.Time
+	span        time.Duration
+}
 
-	if len(entries) == 0 {
-		return mutedStyle.Render("No task timing information available")
+func (l timelineLayout) clockWidth() int { return 2*len(l.clock) + 1 }
+
+// barOffset is the display column where the bar's left border sits.
+func (l timelineLayout) barOffset() int {
+	return 2 + l.nameW + 2 + timelineDurWidth + 2 + l.clockWidth() + 1
+}
+
+// renderTimeline returns the fixed header (summary, legend, note, axis) and
+// the scrolling body with one line per row.
+func renderTimeline(tl *timeline, width int, note string) (header, body string) {
+	if tl == nil {
+		if note == "" {
+			note = mutedStyle.Render("Subworkflow not loaded")
+		}
+		return note, ""
 	}
 
-	// Sort by duration (longest first)
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].Duration > entries[j].Duration
+	var hb strings.Builder
+	hb.WriteString(mutedStyle.Render(timelineSummary(tl, width)))
+	hb.WriteString("\n")
+	hb.WriteString(timelineLegend())
+	if note != "" {
+		hb.WriteString("\n")
+		hb.WriteString(note)
+	}
+
+	if len(tl.rows) == 0 {
+		return hb.String(), mutedStyle.Render("No task timing information available")
+	}
+
+	l := newTimelineLayout(tl, width)
+	labels, ruler := timelineAxis(l.axisStart, l.span, l.barW)
+	pad := strings.Repeat(" ", l.barOffset())
+	hb.WriteString("\n\n")
+	hb.WriteString(pad)
+	hb.WriteString(mutedStyle.Render(labels))
+	hb.WriteString("\n")
+	hb.WriteString(pad)
+	hb.WriteString(mutedStyle.Render(ruler))
+
+	var bb strings.Builder
+	walkTimeline(tl.rows, 0, func(r *timelineRow, depth int) {
+		bb.WriteString(l.line(r, depth))
+		bb.WriteString("\n")
 	})
+	return hb.String(), strings.TrimSuffix(bb.String(), "\n")
+}
 
-	// Find the workflow time range for progress bar visualization
-	var minStart, maxEnd time.Time
-	for i, e := range entries {
-		if i == 0 || e.Start.Before(minStart) {
-			minStart = e.Start
-		}
-		if i == 0 || e.End.After(maxEnd) {
-			maxEnd = e.End
-		}
+func walkTimeline(rows []*timelineRow, depth int, visit func(*timelineRow, int)) {
+	for _, r := range rows {
+		visit(r, depth)
+		walkTimeline(r.children, depth+1, visit)
 	}
-	totalDuration := maxEnd.Sub(minStart)
+}
+
+func newTimelineLayout(tl *timeline, width int) timelineLayout {
+	l := timelineLayout{axisStart: tl.start, span: tl.end.Sub(tl.start), clock: "15:04"}
+	if l.span < 2*time.Hour {
+		l.clock = "15:04:05"
+	}
+
+	natural := 0
+	walkTimeline(tl.rows, 0, func(r *timelineRow, depth int) {
+		natural = max(natural, lipgloss.Width(rowLabel(r, depth)))
+	})
+	l.nameW = min(max(natural, timelineNameMinWidth), timelineNameMaxWidth)
+
+	// The bar takes what is left; on a narrow screen the names give way first.
+	l.barW = width - l.barOffset() - 2
+	if l.barW < timelineBarMinWidth {
+		l.nameW = max(timelineNameMinWidth, l.nameW-(timelineBarMinWidth-l.barW))
+		l.barW = max(timelineBarMinWidth, width-l.barOffset()-2)
+	}
+	return l
+}
+
+// rowLabel is the indented name of a row with its markers: ×N for a scatter,
+// ⟳N for retried attempts, ⇠ for call-cache hits.
+func rowLabel(r *timelineRow, depth int) string {
+	icon := common.IconTask
+	if r.subworkflow {
+		icon = common.IconSubworkflow
+	}
+	label := strings.Repeat("  ", depth) + icon + " " + r.name
+	if r.instances > 1 {
+		label += fmt.Sprintf(" ×%d", r.instances)
+	}
+	if r.retried > 0 {
+		label += fmt.Sprintf(" ⟳%d", r.retried)
+	}
+	if r.cached {
+		label += " " + common.IconCached
+	}
+	if r.pending > 0 {
+		label += " (not loaded)"
+	}
+	return label
+}
+
+var (
+	timelineGroupNameStyle = lipgloss.NewStyle().Bold(true).Foreground(textColor)
+	timelineBgStyle        = lipgloss.NewStyle().Foreground(borderColor)
+	timelineLostStyle      = lipgloss.NewStyle().Foreground(common.WarningColor)
+	timelineGroupStyle     = lipgloss.NewStyle().Foreground(primaryColor)
+)
+
+func (l timelineLayout) line(r *timelineRow, depth int) string {
+	nameStyle := modalValueStyle
+	if r.subworkflow {
+		nameStyle = timelineGroupNameStyle
+	}
+	end := r.end.Format(l.clock)
+	clock := r.start.Format(l.clock) + "→" + end
 
 	var sb strings.Builder
-
-	// Calculate column widths
-	maxNameLen := 30
-	for _, e := range entries {
-		if len(e.Name) > maxNameLen {
-			maxNameLen = len(e.Name)
-		}
-	}
-	if maxNameLen > 50 {
-		maxNameLen = 50
-	}
-
-	// Summary header
-	workflowDur := formatDurationCompact(totalDuration)
-	sb.WriteString(mutedStyle.Render(fmt.Sprintf("Workflow duration: %s | Tasks: %d", workflowDur, len(entries))))
-	sb.WriteString("\n\n")
-
-	// Build each entry (no header row - the data is self-explanatory)
-	for _, e := range entries {
-		line := m.formatTimelineEntryStatic(e, maxNameLen, minStart, totalDuration)
-		sb.WriteString(line + "\n")
-	}
-
+	sb.WriteString(common.StatusStyle(r.status).Render(common.StatusIcon(r.status)))
+	sb.WriteString(" ")
+	sb.WriteString(nameStyle.Render(common.PadRight(rowLabel(r, depth), l.nameW)))
+	sb.WriteString("  ")
+	sb.WriteString(common.PadLeft(formatDurationCompact(r.duration()), timelineDurWidth))
+	sb.WriteString("  ")
+	sb.WriteString(mutedStyle.Render(clock))
+	sb.WriteString(" ")
+	sb.WriteString(mutedStyle.Render("│"))
+	sb.WriteString(l.bar(r))
+	sb.WriteString(mutedStyle.Render("│"))
 	return sb.String()
 }
 
-// formatTimelineEntryStatic formats a single timeline entry (static function)
-func (m Model) formatTimelineEntryStatic(e taskTimelineEntry, maxNameLen int, minStart time.Time, totalDuration time.Duration) string {
-	// Status icon
-	icon := common.StatusIcon(e.Status)
-	style := common.StatusStyle(e.Status)
+// Cell kinds of a bar, in painting precedence (higher wins).
+const (
+	cellIdle = iota
+	cellLost
+	cellRan
+	cellGroup
+)
 
-	// Remove global title prefix from name to reduce space
-	name := strings.TrimPrefix(e.Name, m.globalTimelineTitle+".")
-	// Truncate and left-align to maxNameLen (display-width aware)
-	name = common.PadRight(name, maxNameLen)
-
-	// Duration (right-aligned, 8 chars)
-	durStr := formatDurationCompact(e.Duration)
-	for len(durStr) < 8 {
-		durStr = " " + durStr
+// bar draws a row against the shared axis: █ where an attempt that counted
+// ran, ▒ where only retried attempts did, ━ for a subworkflow's span.
+func (l timelineLayout) bar(r *timelineRow) string {
+	cells := make([]int, l.barW)
+	paint := func(start, end time.Time, kind int) {
+		from, to := l.col(start), l.col(end)
+		if to <= from {
+			to = from + 1
+		}
+		from = min(from, l.barW-1)
+		to = min(to, l.barW)
+		for i := from; i < to; i++ {
+			cells[i] = max(cells[i], kind)
+		}
 	}
-
-	// Time range (fixed format HH:MM:SS→HH:MM:SS = 17 chars)
-	startStr := e.Start.Format("15:04:05")
-	endStr := e.End.Format("15:04:05")
-	timeRange := startStr + "→" + endStr
-
-	// Visual timeline bar (30 chars wide)
-	barWidth := 30
-	bar := buildTimelineBarStatic(e.Start, e.End, minStart, totalDuration, barWidth)
-
-	// Build the line with styled icon at the beginning
-	return style.Render(icon) + " " + name + "  " + durStr + "  " + timeRange + "  " + bar
-}
-
-// collectTaskTimelineEntriesFromMetadata collects task entries from a specific metadata
-func collectTaskTimelineEntriesFromMetadata(metadata *WorkflowMetadata) []taskTimelineEntry {
-	var entries []taskTimelineEntry
-
-	if metadata == nil {
-		return entries
-	}
-
-	for callName, calls := range metadata.Calls {
-		for _, call := range calls {
-			// Skip subworkflows (they don't have direct timing)
-			if call.SubWorkflowMetadata != nil {
-				continue
+	if r.subworkflow {
+		paint(r.start, r.end, cellGroup)
+	} else {
+		for _, s := range r.spans {
+			kind := cellRan
+			if s.lost {
+				kind = cellLost
 			}
-
-			start := call.Start
-			end := call.End
-
-			// Skip if no valid times
-			if start.IsZero() || end.IsZero() {
-				continue
-			}
-
-			duration := end.Sub(start)
-
-			// Build the display name
-			name := callName
-			if call.ShardIndex >= 0 {
-				name = fmt.Sprintf("%s[%d]", callName, call.ShardIndex)
-			}
-			if call.Attempt > 1 {
-				name = fmt.Sprintf("%s (attempt %d)", name, call.Attempt)
-			}
-
-			entries = append(entries, taskTimelineEntry{
-				Name:     name,
-				Status:   string(call.Status),
-				Start:    start,
-				End:      end,
-				Duration: duration,
-			})
+			paint(s.start, s.end, kind)
 		}
 	}
 
-	return entries
+	var sb strings.Builder
+	for i := 0; i < len(cells); {
+		j := i
+		for j < len(cells) && cells[j] == cells[i] {
+			j++
+		}
+		sb.WriteString(renderCells(cells[i], j-i, r.status))
+		i = j
+	}
+	return sb.String()
 }
 
-// buildTimelineBarStatic creates a visual bar (static function)
-func buildTimelineBarStatic(start, end, minStart time.Time, totalDuration time.Duration, width int) string {
-	if totalDuration == 0 {
-		return strings.Repeat("─", width)
+func renderCells(kind, n int, status string) string {
+	switch kind {
+	case cellRan:
+		return common.StatusStyle(status).Render(strings.Repeat("█", n))
+	case cellLost:
+		return timelineLostStyle.Render(strings.Repeat("▒", n))
+	case cellGroup:
+		return timelineGroupStyle.Render(strings.Repeat("━", n))
+	default:
+		return timelineBgStyle.Render(strings.Repeat("·", n))
+	}
+}
+
+// col maps a time to a bar column; the end of the axis maps to barW.
+func (l timelineLayout) col(t time.Time) int {
+	if l.span <= 0 {
+		return 0
+	}
+	c := int(float64(t.Sub(l.axisStart)) / float64(l.span) * float64(l.barW))
+	return min(max(c, 0), l.barW)
+}
+
+// timelineSummary is the header's first line: the span of the run and what
+// it is made of, dropping whole parts rather than cutting one on a narrow
+// screen.
+func timelineSummary(tl *timeline, width int) string {
+	parts := []string{
+		formatDurationCompact(tl.end.Sub(tl.start)),
+		tl.start.Format("02 Jan 15:04") + " → " + tl.end.Format("02 Jan 15:04"),
+	}
+	if tl.subworkflows > 0 {
+		parts = append(parts, countLabel(tl.subworkflows, "subworkflow run", "subworkflow runs"))
+	}
+	if tl.tasks > 0 || tl.pending == 0 {
+		parts = append(parts, countLabel(tl.tasks, "task", "tasks"))
+	}
+	if tl.retried > 0 {
+		parts = append(parts, countLabel(tl.retried, "retried attempt", "retried attempts"))
+	}
+	return common.FitParts(width, " · ", parts)
+}
+
+func timelineLegend() string {
+	return common.SuccessStyle.Render("█") + mutedStyle.Render(" ran  ") +
+		timelineLostStyle.Render("▒") + mutedStyle.Render(" retried attempt  ") +
+		timelineGroupStyle.Render("━") + mutedStyle.Render(" subworkflow")
+}
+
+func countLabel(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// timelineTickSteps are the axis intervals tried, smallest first.
+var timelineTickSteps = []time.Duration{
+	time.Second, 5 * time.Second, 10 * time.Second, 15 * time.Second, 30 * time.Second,
+	time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute, 30 * time.Minute,
+	time.Hour, 2 * time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour,
+	24 * time.Hour, 7 * 24 * time.Hour,
+}
+
+// timelineAxis returns the clock labels and the ruler drawn over the bars:
+// ticks on round times, at the smallest interval whose labels do not collide.
+// A tick at midnight is labeled with the date, so a run crossing days reads
+// unambiguously.
+func timelineAxis(start time.Time, span time.Duration, width int) (labels, ruler string) {
+	const labelGap = 3
+	step := timelineTickSteps[len(timelineTickSteps)-1]
+	for _, s := range timelineTickSteps {
+		if span > 0 && float64(width)*float64(s)/float64(span) >= float64(len("02 Jan")+labelGap) {
+			step = s
+			break
+		}
+	}
+	format := "15:04"
+	switch {
+	case step < time.Minute:
+		format = "15:04:05"
+	case step >= 24*time.Hour:
+		format = "02 Jan"
 	}
 
-	startOffset := start.Sub(minStart)
-	endOffset := end.Sub(minStart)
-
-	startPos := int(float64(startOffset) / float64(totalDuration) * float64(width))
-	endPos := int(float64(endOffset) / float64(totalDuration) * float64(width))
-
-	// Ensure at least 1 char width
-	if endPos <= startPos {
-		endPos = startPos + 1
+	rulerCells := []rune("┌" + strings.Repeat("─", width) + "┐")
+	labelCells := []rune(strings.Repeat(" ", width+2))
+	l := timelineLayout{axisStart: start, span: span, barW: width}
+	nextFree := 0
+	if span > 0 {
+		t := start.Truncate(step)
+		if t.Before(start) {
+			t = t.Add(step)
+		}
+		for ; !t.After(start.Add(span)); t = t.Add(step) {
+			c := l.col(t)
+			if c >= width {
+				break
+			}
+			rulerCells[c+1] = '┬'
+			label := t.Format(format)
+			if format != "02 Jan" && t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 {
+				label = t.Format("02 Jan")
+			}
+			pos := c + 1
+			if pos >= nextFree && pos+len(label) <= len(labelCells) {
+				copy(labelCells[pos:], []rune(label))
+				nextFree = pos + len(label) + 1
+			}
+		}
 	}
-	if endPos > width {
-		endPos = width
-	}
-
-	// Build the bar: spaces + filled + spaces
-	bar := strings.Repeat("░", startPos) +
-		strings.Repeat("█", endPos-startPos) +
-		strings.Repeat("░", width-endPos)
-
-	return mutedStyle.Render("[") + valueStyle.Render(bar) + mutedStyle.Render("]")
+	return strings.TrimRight(string(labelCells), " "), string(rulerCells)
 }
 
 // formatDurationCompact formats duration in a compact human-readable form

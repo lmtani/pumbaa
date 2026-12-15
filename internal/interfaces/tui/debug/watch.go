@@ -102,6 +102,7 @@ func (m *Model) applyRefreshedMetadata(wf *WorkflowMetadata) ([]string, []tea.Cm
 	// the next open recomputes (and re-fetches subworkflows if needed).
 	m.costBreakdown = nil
 	m.costError = ""
+	m.resetTimelineCache()
 
 	var changes []string
 	var cmds []tea.Cmd

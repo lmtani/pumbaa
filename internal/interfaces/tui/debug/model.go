@@ -122,9 +122,20 @@ type Model struct {
 	callOutputsViewport viewport.Model
 	callCommandViewport viewport.Model
 
-	// Global timeline modal state (shows all tasks with duration)
-	globalTimelineViewport viewport.Model
-	globalTimelineTitle    string
+	// Timeline modal state (4 on a workflow/subworkflow). The rows scroll in
+	// the viewport under a fixed header holding the time axis.
+	// timelineExpanded keeps the fully expanded metadata fetched so the
+	// subworkflows the tree never loaded are drawn too, by workflow ID; a
+	// watch refresh drops it.
+	timelineViewport   viewport.Model
+	timelineHeader     string
+	timelineTitle      string
+	timelineWorkflowID string
+	timelineSubject    *WorkflowMetadata // nil for a subworkflow not loaded yet
+	timelineSort       timelineSort
+	timelineExpanded   map[string]*WorkflowMetadata
+	timelineLoading    string // workflow ID being fetched, "" when idle
+	timelineError      string
 
 	// Resource analysis modal state
 	resourceReport *workflow.EfficiencyReport

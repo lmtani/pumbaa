@@ -52,7 +52,7 @@ func (m Model) modalDispatches() []modalDispatch {
 			active: func(m Model) bool { return m.activeModal == ModalGlobalTimeline },
 			view:   Model.renderGlobalTimelineModal,
 			handle: Model.handleGlobalTimelineModalKeys,
-			resize: func(m *Model) { m.resizeStandardModalViewport(&m.globalTimelineViewport) },
+			resize: func(m *Model) { m.renderTimelineContent(m.timelineData()) },
 		},
 		{
 			active: func(m Model) bool { return m.activeModal == ModalCallInputs },
