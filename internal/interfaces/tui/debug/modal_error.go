@@ -20,7 +20,7 @@ func (m Model) openErrorModal() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) renderErrorModal() string {
-	title := titleStyle.Render("⚠  Last Error")
+	title := modalTitleStyle.Render("⚠  Last Error")
 	content := renderModalViewportContent(m.errorModalViewport.View(), m.errorModalViewport.Width, false, "")
 	return m.renderStandardModal(title, content, m.modalFooter())
 }

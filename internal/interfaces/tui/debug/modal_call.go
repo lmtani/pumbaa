@@ -15,7 +15,7 @@ func (m Model) renderCallInputsModal() string {
 		nodeName = m.nodes[m.cursor].Name
 	}
 
-	title := titleStyle.Render(common.IconInputs + " Inputs: " + nodeName)
+	title := modalTitleStyle.Render(common.IconInputs + " Inputs: " + nodeName)
 
 	content := renderModalViewportContent(
 		m.callInputsViewport.View(),
@@ -37,7 +37,7 @@ func (m Model) renderCallOutputsModal() string {
 		nodeName = m.nodes[m.cursor].Name
 	}
 
-	title := titleStyle.Render(common.IconOutputs + " Outputs: " + nodeName)
+	title := modalTitleStyle.Render(common.IconOutputs + " Outputs: " + nodeName)
 
 	content := renderModalViewportContent(
 		m.callOutputsViewport.View(),
@@ -59,7 +59,7 @@ func (m Model) renderCallCommandModal() string {
 		nodeName = m.nodes[m.cursor].Name
 	}
 
-	title := titleStyle.Render(common.IconOptions + " Command: " + nodeName)
+	title := modalTitleStyle.Render(common.IconOptions + " Command: " + nodeName)
 
 	content := renderModalViewportContent(
 		m.callCommandViewport.View(),

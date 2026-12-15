@@ -210,7 +210,7 @@ func (m Model) renderGlobalTimelineModal() string {
 	}
 	title := lipgloss.JoinVertical(lipgloss.Left,
 		lipgloss.JoinHorizontal(lipgloss.Top,
-			titleStyle.UnsetMarginBottom().Render("Timeline: "+m.timelineTitle),
+			modalTitleStyle.Render("Timeline: "+m.timelineTitle),
 			mutedStyle.Render(" · "+order)),
 		"")
 	content := lipgloss.JoinVertical(lipgloss.Left,

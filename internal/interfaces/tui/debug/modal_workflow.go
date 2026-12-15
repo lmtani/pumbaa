@@ -27,7 +27,7 @@ func (m Model) renderOptionsModal() string {
 }
 
 func (m Model) renderWorkflowModal(icon string, vp viewport.Model) string {
-	title := titleStyle.Render(icon + " " + m.workflowModalTitle)
+	title := modalTitleStyle.Render(icon + " " + m.workflowModalTitle)
 	content := renderModalViewportContent(vp.View(), vp.Width, false, "")
 	return m.renderStandardModal(title, content, m.modalFooter())
 }

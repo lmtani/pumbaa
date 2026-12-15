@@ -79,7 +79,7 @@ func (m Model) fetchExpandedCostBreakdown() tea.Cmd {
 }
 
 func (m Model) renderCostModal() string {
-	title := titleStyle.Render("Cost by Task (most expensive first)")
+	title := modalTitleStyle.Render("Cost by Task (most expensive first)")
 	content := renderModalViewportContent(m.costViewport.View(), m.costViewport.Width, false, "")
 	footer := m.modalFooterWithHints("↑↓ scroll", "PgUp/PgDn page", "esc close")
 	return m.renderStandardModal(title, content, footer)

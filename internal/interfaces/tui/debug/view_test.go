@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
@@ -49,6 +50,38 @@ func TestViewFillsTerminalExactly(t *testing.T) {
 		}
 		if got := lipgloss.Width(view); got > size.w {
 			t.Errorf("View() at %dx%d has width %d, want <= %d", size.w, size.h, got, size.w)
+		}
+	}
+}
+
+// TestModalsFitTheTerminal guards the modals' height budget the way
+// TestViewFillsTerminalExactly guards the screen's: BubbleTea keeps the last
+// lines of a view taller than the terminal, so a single extra line costs the
+// modal its top border, and more cost its title.
+func TestModalsFitTheTerminal(t *testing.T) {
+	long := strings.Repeat("a line of content\n", 300)
+	modals := map[string]ModalKind{
+		"log": ModalLog, "inputs": ModalInputs, "outputs": ModalOutputs, "options": ModalOptions,
+		"call inputs": ModalCallInputs, "call outputs": ModalCallOutputs, "command": ModalCallCommand,
+		"batch logs": ModalBatchLogs, "failure summary": ModalFailureSummary, "error": ModalError, "cost": ModalCost,
+	}
+	for _, size := range []struct{ w, h int }{{80, 24}, {120, 40}, {160, 64}} {
+		for name, kind := range modals {
+			m := testModel(t, size.w, size.h)
+			m.activeModal = kind
+			m.logModalContent = long
+			m.resizeActiveModal()
+			for _, vp := range []*viewport.Model{
+				&m.inputsModalViewport, &m.outputsModalViewport, &m.optionsModalViewport,
+				&m.callInputsViewport, &m.callOutputsViewport, &m.callCommandViewport,
+				&m.batchLogsViewport, &m.failureSummaryViewport, &m.errorModalViewport, &m.costViewport,
+			} {
+				vp.SetContent(long)
+			}
+
+			if got := lipgloss.Height(m.View()); got != size.h {
+				t.Errorf("%s modal at %dx%d has height %d, want %d", name, size.w, size.h, got, size.h)
+			}
 		}
 	}
 }
