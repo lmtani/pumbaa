@@ -117,6 +117,7 @@ type Model struct {
 	outputsModalViewport viewport.Model
 	optionsModalViewport viewport.Model
 	workflowModalTitle   string // what the open inputs/outputs/options modal describes
+	helpViewport         viewport.Model
 
 	// Call-level modal state
 	callInputsViewport  viewport.Model

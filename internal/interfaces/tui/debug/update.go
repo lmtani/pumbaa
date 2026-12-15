@@ -369,7 +369,7 @@ func (m Model) handleMainKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.activeModal == ModalHelp {
 			m.activeModal = ModalNone
 		} else {
-			m.activeModal = ModalHelp
+			m.openHelp()
 		}
 
 	case msg.String() == "/":

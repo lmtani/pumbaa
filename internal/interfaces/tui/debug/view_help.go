@@ -3,21 +3,67 @@ package debug
 import (
 	"strings"
 
+	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/lmtani/pumbaa/internal/interfaces/tui/common"
 )
 
+const (
+	helpMaxWidth = 60
+	// helpModalChrome is every line of the help modal outside its content:
+	// border and padding (4), the title and the blank line under it (2), the
+	// blank line above the footer and the footer (2).
+	helpModalChrome = 8
+)
+
+// openHelp opens the help overlay. Its text is longer than most terminals
+// are tall, so it scrolls, as every other modal does.
+func (m *Model) openHelp() {
+	m.activeModal = ModalHelp
+	m.helpViewport = viewport.New(0, 0)
+	m.helpViewport.SetContent(helpContent())
+	m.resizeHelpViewport()
+}
+
+// resizeHelpViewport fits the help to the terminal: as tall as its text, no
+// taller than the screen allows.
+func (m *Model) resizeHelpViewport() {
+	m.helpViewport.Width = helpWidth(m.width) - 4 // horizontal padding
+	m.helpViewport.Height = max(1, min(m.helpViewport.TotalLineCount(), m.height-helpModalChrome))
+	m.helpViewport.SetYOffset(m.helpViewport.YOffset) // a taller screen may leave nothing to scroll
+}
+
+func helpWidth(termWidth int) int {
+	return minInt(helpMaxWidth, termWidth-10)
+}
+
 // renderHelpOverlay renders a contextual help overlay.
 func (m Model) renderHelpOverlay() string {
-	width := minInt(60, m.width-10)
-	height := minInt(40, m.height-6)
+	hints := []string{"? or esc close"}
+	if m.helpViewport.TotalLineCount() > m.helpViewport.Height {
+		hints = append([]string{"↑↓ scroll"}, hints...)
+	}
+	content := renderModalViewportContent(m.helpViewport.View(), m.helpViewport.Width, false, "")
+	return m.renderCenteredModal(helpWidth(m.width), 0, modalTitleStyle.Render("? Help"), content, mutedStyle.Render(strings.Join(hints, " • ")))
+}
 
+// handleHelpKeys closes the help on ? or esc and scrolls it otherwise.
+func (m Model) handleHelpKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keys.Help) || key.Matches(msg, m.keys.Escape) {
+		m.activeModal = ModalNone
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.helpViewport, cmd = m.helpViewport.Update(msg)
+	return m, cmd
+}
+
+// helpContent is the help text, section by section.
+func helpContent() string {
 	var content strings.Builder
-
-	// Title
-	title := common.TitleStyle.Render("? Help")
-	content.WriteString(title + "\n\n")
 
 	// Navigation section
 	content.WriteString(helpSectionTitle("Navigation") + "\n")
@@ -81,24 +127,7 @@ func (m Model) renderHelpOverlay() string {
 	content.WriteString(helpLine("y", "Copy content"))
 	content.WriteString(helpLine("Esc", "Close modal"))
 
-	// Footer
-	content.WriteString("\n" + common.MutedStyle.Render("Press ? or Esc to close"))
-
-	// Create modal box
-	modalStyle := common.ModalStyle.
-		Width(width).
-		Height(height)
-
-	modal := modalStyle.Render(content.String())
-
-	// Center the modal
-	return lipgloss.Place(
-		m.width,
-		m.height,
-		lipgloss.Center,
-		lipgloss.Center,
-		modal,
-	)
+	return strings.TrimRight(content.String(), "\n")
 }
 
 // helpSectionTitle formats a section title for help.
