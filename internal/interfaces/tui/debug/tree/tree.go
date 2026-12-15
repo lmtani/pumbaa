@@ -24,6 +24,9 @@ const (
 
 // TreeNode represents a node in the workflow call tree.
 type TreeNode struct {
+	// ID identifies the node within its tree: the root's is the workflow ID,
+	// a call's is its path from the root (see scopedID), so the same call in
+	// two instances of a subworkflow gets two IDs.
 	ID            string
 	Name          string
 	Type          NodeType
@@ -63,6 +66,17 @@ func BuildTree(wf *workflow.Workflow) *TreeNode {
 func AddSubWorkflowChildren(node *TreeNode, subWF *workflow.Workflow, baseDepth int) {
 	builder := newTreeBuilder(baseDepth, node)
 	builder.addCallsToParent(node, subWF.Calls)
+}
+
+// scopedID is the ID of a child named local under parent. Calls of the root
+// workflow use their name alone; anything deeper is prefixed by the node it
+// hangs from, since a call name only says which call it is, not which
+// instance of a subworkflow it ran in.
+func scopedID(parent *TreeNode, local string) string {
+	if parent == nil || (parent.Type == NodeTypeWorkflow && parent.Parent == nil) {
+		return local
+	}
+	return parent.ID + "/" + local
 }
 
 // buildWorkflowNode creates the root workflow node and populates its children.
@@ -109,7 +123,7 @@ func (b *treeBuilder) addSingleCallNode(parent *TreeNode, callName, taskName str
 	childDepth := b.calculateChildDepth(parent)
 
 	child := &TreeNode{
-		ID:            callName,
+		ID:            scopedID(parent, callName),
 		Name:          taskName,
 		Type:          nodeType,
 		Status:        string(call.Status),
@@ -136,7 +150,7 @@ func (b *treeBuilder) addShardedCallNode(parent *TreeNode, callName, taskName st
 	childDepth := b.calculateChildDepth(parent)
 
 	shardParent := &TreeNode{
-		ID:       callName,
+		ID:       scopedID(parent, callName),
 		Name:     taskName,
 		Type:     NodeTypeCall,
 		Status:   AggregateStatus(calls),
@@ -153,21 +167,21 @@ func (b *treeBuilder) addShardedCallNode(parent *TreeNode, callName, taskName st
 	shardIndices := sortedShardIndices(shardGroups)
 
 	for _, shardIdx := range shardIndices {
-		b.addShardNode(shardParent, callName, taskName, shardIdx, shardGroups[shardIdx], childDepth+1)
+		b.addShardNode(shardParent, taskName, shardIdx, shardGroups[shardIdx], childDepth+1)
 	}
 
 	parent.Children = append(parent.Children, shardParent)
 }
 
 // addShardNode creates and adds a node for a single shard (aggregating all attempts).
-func (b *treeBuilder) addShardNode(parent *TreeNode, callName, taskName string, shardIdx int, shardCalls []workflow.Call, depth int) {
+func (b *treeBuilder) addShardNode(parent *TreeNode, taskName string, shardIdx int, shardCalls []workflow.Call, depth int) {
 	mostRecentCall := getMostRecentAttempt(shardCalls)
 	shardStatus := AggregateStatus(shardCalls)
 	shardName := buildShardName(taskName, shardIdx, mostRecentCall.Attempt)
 	nodeType, isSubWorkflow := determineNodeType(mostRecentCall, NodeTypeShard)
 
 	child := &TreeNode{
-		ID:            fmt.Sprintf("%s_%d", callName, shardIdx),
+		ID:            fmt.Sprintf("%s_%d", parent.ID, shardIdx),
 		Name:          shardName,
 		Type:          nodeType,
 		Status:        shardStatus,
