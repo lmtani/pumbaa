@@ -116,12 +116,12 @@ func (p *Presenter) FormatDuration(d time.Duration) string {
 	return fmt.Sprintf("%ds", seconds)
 }
 
-// FormatTime formats a time for display.
+// FormatTime formats a time for display, on the local clock.
 func (p *Presenter) FormatTime(t time.Time) string {
 	if t.IsZero() {
 		return "-"
 	}
-	return t.Format("2006-01-02 15:04:05")
+	return t.Local().Format("2006-01-02 15:04:05")
 }
 
 // Newline prints a newline.

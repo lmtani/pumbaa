@@ -209,6 +209,7 @@ func TestSortTimelineByDurationWithinEachLevel(t *testing.T) {
 }
 
 func TestTimelineAxisTicksOnRoundTimesAndDatesMidnight(t *testing.T) {
+	inZone(t, time.UTC)
 	start := time.Date(2026, 12, 10, 18, 23, 0, 0, time.UTC)
 	labels, ruler := timelineAxis(start, 10*time.Hour, 100)
 
@@ -381,7 +382,7 @@ func TestWatchRefreshDropsTheFetchedTimelineMetadata(t *testing.T) {
 
 	m.applyRefreshedMetadata(root)
 
-	if m.timelineExpanded != nil {
+	if m.expanded.byID != nil {
 		t.Error("the expanded metadata described the previous snapshot and should be dropped")
 	}
 }
@@ -474,35 +475,6 @@ func TestBuildTimelineOnlyRunningCallsFollowNow(t *testing.T) {
 	}
 }
 
-// time.Truncate counts from UTC, so the ticks were only round where the
-// labels are printed in UTC.
-func TestTimelineAxisTicksOnTheClockOfItsLabels(t *testing.T) {
-	// Two-hour ticks at -03:00: from UTC they fall on odd hours and skip
-	// midnight, the tick that carries the date.
-	west := time.FixedZone("-03", -3*60*60)
-	labels, _ := timelineAxis(time.Date(2026, 12, 10, 18, 23, 0, 0, west), 20*time.Hour, 100)
-	for _, want := range []string{"20:00", "22:00", "11 Dec", "02:00"} {
-		if !strings.Contains(labels, want) {
-			t.Errorf("-03:00: labels %q missing %q", labels, want)
-		}
-	}
-	if strings.Contains(labels, "19:00") {
-		t.Errorf("-03:00: labels %q tick on UTC's even hours, not the zone's", labels)
-	}
-
-	// Hourly ticks at +05:30: from UTC every one lands on the half hour.
-	east := time.FixedZone("+0530", 5*60*60+30*60)
-	labels, _ = timelineAxis(time.Date(2026, 12, 10, 18, 23, 0, 0, east), 10*time.Hour, 100)
-	for _, want := range []string{"19:00", "11 Dec", "04:00"} {
-		if !strings.Contains(labels, want) {
-			t.Errorf("+05:30: labels %q missing %q", labels, want)
-		}
-	}
-	if strings.Contains(labels, ":30") {
-		t.Errorf("+05:30: labels %q should tick on the hour", labels)
-	}
-}
-
 // The answer to a fetch goes to the debug screen on top. A screen parked
 // while its fetch was in flight never gets it, and used to wait forever.
 func TestTimelineAsksAgainAfterTheScreenWasParked(t *testing.T) {
@@ -527,14 +499,87 @@ func TestTimelineAsksAgainAfterTheScreenWasParked(t *testing.T) {
 	}
 }
 
+// The cost breakdown waits on the same fetch as the timeline.
+func TestCostAsksAgainAfterTheScreenWasParked(t *testing.T) {
+	root, fetcher := timelineFixture()
+	m := timelineTestModel(t, root, fetcher, 140, 40)
+	m, lost := openTimeline(t, m, m.tree)
+	if lost == nil {
+		t.Fatal("opening the timeline should start a fetch")
+	}
+	m.activeModal = ModalNone
+
+	m.Suspend()
+	_ = m.Reactivate()
+
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("$")})
+	m = deliver(t, updated.(Model), cmd)
+	if m.activeModal != ModalCost {
+		t.Fatal("$ should open the cost breakdown")
+	}
+	if strings.Contains(m.buildCostContent(), "Loading subworkflow costs") || m.expanded.get("root") == nil {
+		t.Errorf("the cost breakdown should have fetched the subworkflows again, fetches = %v:\n%s", fetcher.fetches, m.buildCostContent())
+	}
+}
+
+// A fetch given up on can still answer, after the same workflow was asked for
+// again. Taken for the new request's answer, its failure stuck and the real
+// answer was dropped as unexpected.
+func TestALateAnswerOfAForgottenFetchIsNotTheNewOnes(t *testing.T) {
+	root, fetcher := timelineFixture()
+	m := timelineTestModel(t, root, fetcher, 140, 40)
+	m, forgotten := openTimeline(t, m, m.tree)
+	served := fetcher.expanded
+	fetcher.expanded = nil // the first fetch fails (a proxy timeout, say)...
+	late := forgotten()
+	fetcher.expanded = served // ...and the server is fine by the second
+	m.activeModal = ModalNone
+
+	m.Suspend() // parked while the first fetch was in flight
+	_ = m.Reactivate()
+	m, again := openTimeline(t, m, m.tree)
+	if again == nil {
+		t.Fatal("back on the screen the timeline should fetch again")
+	}
+
+	updated, _ := m.Update(late) // the forgotten fetch answers first
+	m = updated.(Model)
+	if m.expanded.failure("root") != "" || !m.expanded.isLoading("root") {
+		t.Errorf("the forgotten fetch's failure is not the new request's: failure %q, loading %v",
+			m.expanded.failure("root"), m.expanded.isLoading("root"))
+	}
+
+	m = deliver(t, m, again)
+	if text := timelineText(m); !strings.Contains(text, "Align") || strings.Contains(text, "Could not load") {
+		t.Errorf("the new request's answer should be drawn:\n%s", text)
+	}
+}
+
+// A watch refresh drops what was fetched, not what is still on its way.
+func TestTimelineTakesTheAnswerInFlightAtAWatchRefresh(t *testing.T) {
+	root, fetcher := timelineFixture()
+	m := timelineTestModel(t, root, fetcher, 140, 40)
+	m, cmd := openTimeline(t, m, m.tree)
+
+	m.applyRefreshedMetadata(root)
+	m = deliver(t, m, cmd)
+
+	if text := timelineText(m); !strings.Contains(text, "Align") || strings.Contains(text, "Loading") {
+		t.Errorf("the answer to the fetch in flight should be drawn:\n%s", text)
+	}
+	if len(fetcher.fetches) != 1 {
+		t.Errorf("fetches = %v, want the one in flight and no other", fetcher.fetches)
+	}
+}
+
 func TestTimelineIgnoresAnotherScreensAnswer(t *testing.T) {
 	root, fetcher := timelineFixture()
 	m := timelineTestModel(t, root, fetcher, 140, 40)
 	other := &WorkflowMetadata{ID: "other", Name: "Other"}
 
-	updated, _ := m.Update(timelineLoadedMsg{workflowID: "other", metadata: other})
+	updated, _ := m.Update(expandedLoadedMsg{workflowID: "other", metadata: other})
 	m = updated.(Model)
-	updated, _ = m.Update(timelineLoadedMsg{workflowID: "other", err: fmt.Errorf("boom")})
+	updated, _ = m.Update(expandedLoadedMsg{workflowID: "other", err: fmt.Errorf("boom")})
 	m = updated.(Model)
 
 	if _, kept := m.loadedWorkflows()["other"]; kept {

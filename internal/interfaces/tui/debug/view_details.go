@@ -120,20 +120,20 @@ func (m Model) renderBasicDetailsBody(node *TreeNode) string {
 			sb.WriteString("\n")
 			sb.WriteString(titleStyle.Render("Timing") + "\n")
 			if !cd.Start.IsZero() {
-				sb.WriteString(labelStyle.Render("Start: ") + valueStyle.Render(cd.Start.Format("15:04:05")) + "\n")
+				sb.WriteString(labelStyle.Render("Start: ") + valueStyle.Render(cd.Start.Local().Format("15:04:05")) + "\n")
 			}
 			if !cd.End.IsZero() {
-				sb.WriteString(labelStyle.Render("End: ") + valueStyle.Render(cd.End.Format("15:04:05")) + "\n")
+				sb.WriteString(labelStyle.Render("End: ") + valueStyle.Render(cd.End.Local().Format("15:04:05")) + "\n")
 				if !cd.Start.IsZero() {
 					duration := cd.End.Sub(cd.Start)
 					sb.WriteString(labelStyle.Render("Duration: ") + valueStyle.Render(formatDuration(duration)) + "\n")
 				}
 			}
 			if !cd.VMStartTime.IsZero() {
-				sb.WriteString(labelStyle.Render("VM Start: ") + valueStyle.Render(cd.VMStartTime.Format("15:04:05")) + "\n")
+				sb.WriteString(labelStyle.Render("VM Start: ") + valueStyle.Render(cd.VMStartTime.Local().Format("15:04:05")) + "\n")
 			}
 			if !cd.VMEndTime.IsZero() {
-				sb.WriteString(labelStyle.Render("VM End: ") + valueStyle.Render(cd.VMEndTime.Format("15:04:05")) + "\n")
+				sb.WriteString(labelStyle.Render("VM End: ") + valueStyle.Render(cd.VMEndTime.Local().Format("15:04:05")) + "\n")
 			}
 			sb.WriteString(sectionSeparator(35) + "\n")
 		}

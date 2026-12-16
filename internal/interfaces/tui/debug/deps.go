@@ -312,7 +312,7 @@ func (m Model) renderDependencySection(node *TreeNode) string {
 		for i, k := range e.Upstream[:min(len(e.Upstream), depListLimit)] {
 			up := m.deps.Executions[k]
 			line := " " + depMarkStyle.Render("↑") + " " + valueStyle.Render(common.PadRight(relativeLabel(k, scope), labelW)) +
-				"  " + mutedStyle.Render("ended "+m.deps.EndOf(up).Format("15:04:05"))
+				"  " + mutedStyle.Render("ended "+m.deps.EndOf(up).Local().Format("15:04:05"))
 			if i == 0 {
 				// The wait is what this line is there to say and it comes
 				// last, where a panel too narrow for the line cuts it: there
@@ -339,7 +339,7 @@ func (m Model) renderDependencySection(node *TreeNode) string {
 		for _, k := range e.Downstream[:min(len(e.Downstream), depListLimit)] {
 			down := m.deps.Executions[k]
 			sb.WriteString(" " + depMarkStyle.Render("↓") + " " + valueStyle.Render(common.PadRight(relativeLabel(k, scope), labelW)) +
-				"  " + mutedStyle.Render("started "+down.Call.Start.Format("15:04:05")) + "\n")
+				"  " + mutedStyle.Render("started "+down.Call.Start.Local().Format("15:04:05")) + "\n")
 		}
 		if n := len(e.Downstream) - depListLimit; n > 0 {
 			sb.WriteString(mutedStyle.Render(fmt.Sprintf("   +%d more", n)) + "\n")

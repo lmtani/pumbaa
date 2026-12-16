@@ -257,7 +257,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var rawSB strings.Builder
 		for _, entry := range msg.entries {
 			fmt.Fprintf(&rawSB, "[%s] [%s] %s\n",
-				entry.Timestamp.Format("2006-01-02 15:04:05"),
+				entry.Timestamp.Local().Format("2006-01-02 15:04:05"),
 				entry.Severity,
 				entry.Message)
 		}
@@ -299,26 +299,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setStatusMessage("Error loading batch logs: " + errorMsg)
 		return m, getClearStatusCmd()
 
-	case costBreakdownLoadedMsg:
-		m.costLoading = false
-		m.costError = ""
-		m.costBreakdown = msg.breakdown
-		if m.activeModal == ModalCost {
-			m.costViewport.SetContent(m.buildCostContent())
-		}
-		return m, nil
-
-	case costBreakdownErrorMsg:
-		m.costLoading = false
-		m.costError = msg.err.Error()
-		m.lastError = msg.err.Error()
-		if m.activeModal == ModalCost {
-			m.costViewport.SetContent(m.buildCostContent())
-		}
-		return m, nil
-
-	case timelineLoadedMsg:
-		return m.handleTimelineLoaded(msg)
+	case expandedLoadedMsg:
+		return m.handleExpandedLoaded(msg)
 
 	case lineageResolvedMsg:
 		return m.handleLineageResolved(msg)

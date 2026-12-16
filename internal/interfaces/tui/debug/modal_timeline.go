@@ -1,7 +1,6 @@
 package debug
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -13,14 +12,6 @@ import (
 	"github.com/lmtani/pumbaa/internal/domain/workflow"
 	"github.com/lmtani/pumbaa/internal/interfaces/tui/common"
 )
-
-// timelineLoadedMsg carries the fully expanded metadata of a workflow, fetched
-// so the timeline can draw the subworkflows the tree has not loaded.
-type timelineLoadedMsg struct {
-	workflowID string
-	metadata   *WorkflowMetadata
-	err        error
-}
 
 const (
 	timelineNameMinWidth = 16
@@ -37,7 +28,7 @@ const (
 // openWorkflowTimeline opens the timeline of a workflow or subworkflow node.
 // Subworkflows are drawn as groups of their own calls, however deep; when some
 // of them have not been loaded, the expanded metadata is fetched in the
-// background (one call) and swapped in, as the cost modal does.
+// background (one call, shared with the cost breakdown) and swapped in.
 func (m Model) openWorkflowTimeline(node *TreeNode) (tea.Model, tea.Cmd) {
 	id, meta := m.timelineSubjectOf(node)
 	m.activeModal = ModalGlobalTimeline
@@ -51,7 +42,7 @@ func (m Model) openWorkflowTimeline(node *TreeNode) (tea.Model, tea.Cmd) {
 	if meta != nil && meta.Name != "" {
 		m.timelineTitle = meta.Name
 	}
-	m.timelineError = ""
+	m.retryExpanded(id)
 	m.timelineViewport = viewport.New(m.width-10, m.height-8)
 	return m.showTimeline()
 }
@@ -75,9 +66,8 @@ func (m Model) timelineSubjectOf(node *TreeNode) (string, *WorkflowMetadata) {
 func (m Model) showTimeline() (Model, tea.Cmd) {
 	tl := m.timelineData()
 	var cmd tea.Cmd
-	if m.timelineNeedsFetch(tl) {
-		m.timelineLoading = m.timelineWorkflowID
-		cmd = m.fetchTimelineMetadata(m.timelineWorkflowID)
+	if tl == nil || tl.pending > 0 {
+		cmd = m.requestExpanded(m.timelineWorkflowID)
 	}
 	m.renderTimelineContent(tl)
 	return m, cmd
@@ -100,8 +90,8 @@ func (m Model) timelineData() *timeline {
 
 // loadedWorkflows indexes by ID every workflow loaded anywhere: the root, the
 // subworkflows the tree fetched on demand (they live on the tree's own copies
-// of the calls, not in the root metadata) and the expanded metadata fetched
-// for the timeline, which wins as the most complete.
+// of the calls, not in the root metadata) and the expanded metadata, which
+// wins as the most complete.
 func (m Model) loadedWorkflows() map[string]*WorkflowMetadata {
 	loaded := make(map[string]*WorkflowMetadata)
 	indexWorkflows(m.metadata, loaded)
@@ -112,62 +102,10 @@ func (m Model) loadedWorkflows() map[string]*WorkflowMetadata {
 			}
 		}
 	}
-	for _, wf := range m.timelineExpanded {
+	for _, wf := range m.expanded.byID {
 		indexWorkflows(wf, loaded)
 	}
 	return loaded
-}
-
-func (m Model) timelineNeedsFetch(tl *timeline) bool {
-	if m.fetcher == nil || m.timelineWorkflowID == "" || m.timelineLoading != "" || m.timelineError != "" {
-		return false
-	}
-	if _, fetched := m.timelineExpanded[m.timelineWorkflowID]; fetched {
-		return false
-	}
-	return tl == nil || tl.pending > 0
-}
-
-func (m Model) fetchTimelineMetadata(workflowID string) tea.Cmd {
-	fetcher := m.fetcher
-	return func() tea.Msg {
-		data, err := fetcher.GetRawMetadataWithOptions(context.Background(), workflowID, true)
-		if err != nil {
-			return timelineLoadedMsg{workflowID: workflowID, err: err}
-		}
-		wf, err := fetcher.ParseMetadata(data)
-		if err != nil {
-			return timelineLoadedMsg{workflowID: workflowID, err: err}
-		}
-		return timelineLoadedMsg{workflowID: workflowID, metadata: wf}
-	}
-}
-
-func (m Model) handleTimelineLoaded(msg timelineLoadedMsg) (tea.Model, tea.Cmd) {
-	// Async messages go to whichever debug screen is on top, so an answer this
-	// screen is not waiting for was asked by another one (or by a fetch that
-	// Reactivate gave up on): it describes a run this screen does not show.
-	if msg.workflowID == "" || msg.workflowID != m.timelineLoading {
-		return m, nil
-	}
-	m.timelineLoading = ""
-	if msg.err != nil {
-		m.lastError = msg.err.Error()
-		if msg.workflowID == m.timelineWorkflowID {
-			m.timelineError = msg.err.Error()
-		}
-	} else {
-		if m.timelineExpanded == nil {
-			m.timelineExpanded = make(map[string]*WorkflowMetadata)
-		}
-		m.timelineExpanded[msg.workflowID] = msg.metadata
-		m.refreshDependencies() // the expanded metadata refines the graph too
-		m.updateDetailsContent()
-	}
-	if m.activeModal != ModalGlobalTimeline {
-		return m, nil
-	}
-	return m.showTimeline()
 }
 
 // refreshTimeline redraws the open timeline in place, fetching again whatever
@@ -179,21 +117,6 @@ func (m *Model) refreshTimeline() tea.Cmd {
 	next, cmd := m.showTimeline()
 	*m = next
 	return cmd
-}
-
-// forgetTimelineFetch gives up on the fetch in flight: its answer went to the
-// screen that covered this one, and waiting for it would leave the timeline
-// loading forever.
-func (m *Model) forgetTimelineFetch() tea.Cmd {
-	m.timelineLoading = ""
-	return m.refreshTimeline()
-}
-
-// resetTimelineCache drops the expanded metadata fetched for the timeline: it
-// described the previous snapshot of a workflow being watched.
-func (m *Model) resetTimelineCache() {
-	m.timelineExpanded = nil
-	m.timelineError = ""
 }
 
 // renderTimelineContent lays the timeline out for the current modal size: a
@@ -209,13 +132,13 @@ func (m *Model) renderTimelineContent(tl *timeline) {
 
 func (m Model) timelineNote(tl *timeline) string {
 	switch {
-	case m.timelineLoading != "" && m.timelineLoading == m.timelineWorkflowID:
+	case m.expanded.isLoading(m.timelineWorkflowID):
 		return infoNoteStyle.Render("⏳ Loading subworkflows...")
-	case m.timelineError != "":
+	case m.expanded.failure(m.timelineWorkflowID) != "":
 		// One line of it: an error can be a whole HTML page (a proxy's 504),
 		// and the note sits in the fixed header, above the rows. The error
 		// modal has the full text.
-		reason, _, _ := strings.Cut(strings.TrimSpace(m.timelineError), "\n")
+		reason, _, _ := strings.Cut(strings.TrimSpace(m.expanded.failure(m.timelineWorkflowID)), "\n")
 		return errorStyle.Render(common.TruncateWidth("Could not load subworkflows: "+strings.TrimSpace(reason), m.width-10))
 	case tl != nil && tl.pending > 0:
 		note := fmt.Sprintf("%d subworkflow run(s) not loaded", tl.pending)
@@ -417,8 +340,8 @@ func (l timelineLayout) line(r *timelineRow, depth int, dimmed bool) string {
 	if dimmed {
 		nameStyle, iconStyle, durStyle = timelineDimStyle, timelineDimStyle, timelineDimStyle
 	}
-	end := r.end.Format(l.clock)
-	clock := r.start.Format(l.clock) + "→" + end
+	end := r.end.Local().Format(l.clock)
+	clock := r.start.Local().Format(l.clock) + "→" + end
 
 	var sb strings.Builder
 	sb.WriteString(iconStyle.Render(common.StatusIcon(r.status)))
@@ -537,7 +460,7 @@ func (l timelineLayout) col(t time.Time) int {
 func timelineSummary(tl *timeline, width int) string {
 	parts := []string{
 		formatDurationCompact(tl.end.Sub(tl.start)),
-		tl.start.Format("02 Jan 15:04") + " → " + tl.end.Format("02 Jan 15:04"),
+		tl.start.Local().Format("02 Jan 15:04") + " → " + tl.end.Local().Format("02 Jan 15:04"),
 	}
 	if tl.subworkflows > 0 {
 		parts = append(parts, countLabel(tl.subworkflows, "subworkflow run", "subworkflow runs"))
@@ -572,20 +495,56 @@ var timelineTickSteps = []time.Duration{
 	24 * time.Hour, 7 * 24 * time.Hour,
 }
 
-// firstTick is the first multiple of step at or after start, counted from
-// midnight on the clock the labels are printed in (start's own zone), so ticks
-// fall on round times whatever that zone's offset. time.Truncate counts from
-// UTC instead: at -03:00 a day step would tick at 21:00 and midnight would
-// never be labeled with its date, and at +05:30 every hourly tick would land
-// on the half hour.
-func firstTick(start time.Time, step time.Duration) time.Time {
-	year, month, day := start.Date()
-	midnight := time.Date(year, month, day, 0, 0, 0, 0, start.Location())
-	t := midnight.Add(start.Sub(midnight).Truncate(step))
-	if t.Before(start) {
-		t = t.Add(step)
+// timelineTicks returns the axis ticks from start to start+span: the multiples
+// of step counted on the local wall clock from each local midnight, so they
+// fall on round local times whatever the zone. Counted from UTC
+// (time.Truncate) a day step would tick at 21:00 in a -03:00 zone and every
+// hourly tick would land on the half hour in a +05:30 one. Counted in elapsed
+// time from the first tick, a run crossing a daylight-saving change would have
+// every tick after it an hour off: day ticks at 23:00, labeled with the day
+// before.
+func timelineTicks(start time.Time, span, step time.Duration) []time.Time {
+	const day = 24 * time.Hour
+	from := start.Local()
+	to := from.Add(span)
+	year, month, dayOfMonth := from.Date()
+	// midnight of the n-th day after the start's, plus sinceMidnight on that
+	// day's own clock: time.Date takes wall-clock fields, so a day of 23 or
+	// 25 hours still ticks at 06:00, 12:00 and 18:00.
+	wall := func(n int, sinceMidnight time.Duration) time.Time {
+		return time.Date(year, month, dayOfMonth+n, 0, 0, int(sinceMidnight/time.Second), 0, time.Local)
 	}
-	return t
+
+	var ticks []time.Time
+	if step >= day {
+		every := int(step / day)
+		for n := 0; !wall(n, 0).After(to); n += every {
+			if t := wall(n, 0); !t.Before(from) {
+				ticks = append(ticks, t)
+			}
+		}
+		return ticks
+	}
+
+	// Every step tried divides a day, so each day's ticks start over at its
+	// midnight. The first day starts at the last tick before the run did.
+	hour, minute, second := from.Clock()
+	first := (time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute + time.Duration(second)*time.Second).Truncate(step)
+	for n := 0; !wall(n, 0).After(to); n, first = n+1, 0 {
+		for sinceMidnight := first; sinceMidnight < day; sinceMidnight += step {
+			t := wall(n, sinceMidnight)
+			if t.After(to) {
+				break
+			}
+			// A wall time skipped or repeated by a clock change comes back
+			// as a neighbouring instant: keep the ticks strictly increasing.
+			if t.Before(from) || (len(ticks) > 0 && !t.After(ticks[len(ticks)-1])) {
+				continue
+			}
+			ticks = append(ticks, t)
+		}
+	}
+	return ticks
 }
 
 // timelineAxis returns the clock labels and the ruler drawn over the bars:
@@ -614,7 +573,7 @@ func timelineAxis(start time.Time, span time.Duration, width int) (labels, ruler
 	l := timelineLayout{axisStart: start, span: span, barW: width}
 	nextFree := 0
 	if span > 0 {
-		for t := firstTick(start, step); !t.After(start.Add(span)); t = t.Add(step) {
+		for _, t := range timelineTicks(start, span, step) {
 			c := l.col(t)
 			if c >= width {
 				break
