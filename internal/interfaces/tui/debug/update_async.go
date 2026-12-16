@@ -23,15 +23,15 @@ func (m Model) fetchSubWorkflowMetadata(node *TreeNode) tea.Cmd {
 		ctx := context.Background()
 		data, err := m.fetcher.GetRawMetadataWithOptions(ctx, workflowID, false)
 		if err != nil {
-			return subWorkflowErrorMsg{nodeID: nodeID, err: err}
+			return subWorkflowErrorMsg{nodeID: nodeID, workflowID: workflowID, err: err}
 		}
 
 		metadata, err := m.fetcher.ParseMetadata(data)
 		if err != nil {
-			return subWorkflowErrorMsg{nodeID: nodeID, err: err}
+			return subWorkflowErrorMsg{nodeID: nodeID, workflowID: workflowID, err: err}
 		}
 
-		return subWorkflowLoadedMsg{nodeID: nodeID, metadata: metadata}
+		return subWorkflowLoadedMsg{nodeID: nodeID, workflowID: workflowID, metadata: metadata}
 	}
 }
 

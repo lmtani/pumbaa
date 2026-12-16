@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -209,5 +210,79 @@ func TestGatingAndCriticalPath(t *testing.T) {
 	inner := g.CriticalPath("W.S[-1]")
 	if len(inner) != 1 || inner[0].Execution.Key != "W.S[-1]/S.Slow[-1]" || inner[0].Wait != 0 {
 		t.Errorf("critical path within S = %+v, want S.Slow alone", inner)
+	}
+}
+
+// A call with no end used to end "now" whatever its status: aborted in a run
+// that finished a week ago, it closed the critical path with a week of work.
+func TestEndOfFollowsTheRunsClock(t *testing.T) {
+	open := func(name string, status Status, start int) Call {
+		return Call{Name: name, ShardIndex: -1, Attempt: 1, Status: status, Start: depAt(start),
+			Inputs: map[string]any{"i": "gs://in/x"}}
+	}
+	aWeekLater := depAt(7 * 24 * 60)
+
+	finished := &Workflow{Status: StatusAborted, Start: depAt(0), End: depAt(60), Calls: map[string][]Call{
+		"W.Done":    {depCall("W.Done", -1, 0, 50, nil, []string{"gs://run/done/o"})},
+		"W.Aborted": {open("W.Aborted", StatusAborted, 10)},
+		"W.Running": {open("W.Running", StatusRunning, 20)},
+	}}
+	g := calculateDependencies(finished, nil, aWeekLater)
+	for _, key := range []string{"W.Aborted[-1]", "W.Running[-1]"} {
+		if got := g.EndOf(g.Executions[key]); !got.Equal(depAt(60)) {
+			t.Errorf("%s in a finished run ends %v, want the run's end %v", key, got, depAt(60))
+		}
+	}
+	path := g.CriticalPath("")
+	last := path[len(path)-1].Execution
+	if ran := g.EndOf(last).Sub(last.Call.Start); ran > time.Hour {
+		t.Errorf("the critical path of a one-hour run ends with %s having run %v", last.Key, ran)
+	}
+
+	live := &Workflow{Status: StatusRunning, Start: depAt(0), Calls: map[string][]Call{
+		"W.Running": {open("W.Running", StatusRunning, 20)},
+		"W.Failed":  {open("W.Failed", StatusFailed, 30)},
+	}}
+	g = calculateDependencies(live, nil, depAt(90))
+	if got := g.EndOf(g.Executions["W.Running[-1]"]); !got.Equal(depAt(90)) {
+		t.Errorf("a call running in a live run ends %v, want now", got)
+	}
+	if got := g.EndOf(g.Executions["W.Failed[-1]"]); !got.Equal(depAt(30)) {
+		t.Errorf("a failed call with no end has no known length, got an end at %v", got)
+	}
+}
+
+// When nobody made a path, the executions that passed it through stand in for
+// its producer. Without looking at the clock each of two such executions was
+// the other's producer: an impossible dependency, and a cycle.
+func TestPassThroughOnlyFeedsWhatStartedAfterItEnded(t *testing.T) {
+	ref := []string{"gs://in/ref.fa"}
+	wf := &Workflow{Status: StatusSucceeded, Start: depAt(0), End: depAt(60), Calls: map[string][]Call{
+		"W.First":   {depCall("W.First", -1, 0, 10, ref, ref)},
+		"W.Second":  {depCall("W.Second", -1, 20, 30, ref, ref)},
+		"W.Overlap": {depCall("W.Overlap", -1, 5, 25, ref, ref)},
+		"W.Use":     {depCall("W.Use", -1, 40, 50, ref, nil)},
+	}}
+
+	g := calculateDependencies(wf, nil, depAt(60))
+
+	if got := upstreamOf(t, g, "W.First[-1]"); got != "" {
+		t.Errorf("First upstream = %q, want none: nothing had ended when it started", got)
+	}
+	if got := upstreamOf(t, g, "W.Second[-1]"); got != "W.First[-1]" {
+		t.Errorf("Second upstream = %q, want First alone (Overlap was still running)", got)
+	}
+	if got := upstreamOf(t, g, "W.Overlap[-1]"); got != "" {
+		t.Errorf("Overlap upstream = %q, want none: First had not ended when it started", got)
+	}
+	if got := upstreamOf(t, g, "W.Use[-1]"); got != "W.Second[-1],W.Overlap[-1],W.First[-1]" {
+		t.Errorf("Use upstream = %q, want the three that had ended, last to end first", got)
+	}
+	for key, e := range g.Executions {
+		for _, up := range e.Upstream {
+			if slices.Contains(g.Executions[up].Upstream, key) {
+				t.Errorf("%s and %s depend on each other", key, up)
+			}
+		}
 	}
 }

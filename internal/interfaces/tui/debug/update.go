@@ -27,14 +27,19 @@ type logErrorMsg struct {
 	err error
 }
 
+// subWorkflowLoadedMsg carries a subworkflow's metadata for its tree node.
+// workflowID is the subworkflow run's own ID, which is what finds the node
+// (see subWorkflowNode); nodeID alone is enough only where it is unique.
 type subWorkflowLoadedMsg struct {
-	nodeID   string
-	metadata *WorkflowMetadata
+	nodeID     string
+	workflowID string
+	metadata   *WorkflowMetadata
 }
 
 type subWorkflowErrorMsg struct {
-	nodeID string
-	err    error
+	nodeID     string
+	workflowID string
+	err        error
 }
 
 type clearStatusMsg struct{}
@@ -177,10 +182,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case subWorkflowLoadedMsg:
 		m.isLoading = false
 		m.loadingMessage = ""
+		delete(m.subLoading, msg.workflowID)
 		var cmds []tea.Cmd
-		// Find the node and add children
-		node := m.findNodeByID(m.tree, msg.nodeID)
-		if node != nil && node.CallData != nil {
+		// Find the node and add children. A node that already has them got
+		// this answer before (two fetches crossed): adding them again would
+		// list every task twice.
+		node := m.subWorkflowNode(msg.nodeID, msg.workflowID)
+		if node != nil && node.CallData != nil && node.CallData.SubWorkflowMetadata == nil && len(node.Children) == 0 {
 			node.CallData.SubWorkflowMetadata = msg.metadata
 			// Rebuild children for this node
 			tree.AddSubWorkflowChildren(node, msg.metadata, node.Depth+1)
@@ -188,11 +196,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.restoreWatchStateInSubtree(node)...)
 			m.refreshDependencies() // before the details re-render below
 			m.updateSearchFilter()
-			if m.depJump != nil {
-				m.statusMessage = "" // the "Loading..." of the jump being resumed
-				cmds = append(cmds, m.followJump(*m.depJump))
-			}
 		}
+		cmds = append(cmds, m.resumeJump(msg.workflowID))
 		if m.failureExpandActive {
 			cmds = append(cmds, m.continueFailureExpansion())
 		}
@@ -201,7 +206,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case subWorkflowErrorMsg:
 		m.isLoading = false
 		m.loadingMessage = ""
-		m.depJump = nil
+		delete(m.subLoading, msg.workflowID)
+		m.cancelJump(msg.workflowID)
 		m.lastError = msg.err.Error()
 		m.setStatusMessage(fmt.Sprintf("Error loading subworkflow: %s", common.Truncate(msg.err.Error(), 60)))
 		if m.failureExpandActive {
@@ -598,10 +604,14 @@ func (m Model) handleExpandOrOpenLog() (tea.Model, tea.Cmd) {
 			if node.CallData != nil && node.CallData.SubWorkflowMetadata == nil {
 				// Need to fetch subworkflow metadata
 				if m.fetcher != nil {
+					fetch := m.loadSubWorkflow(node)
+					if fetch == nil {
+						return m, nil // already on its way
+					}
 					m.isLoading = true
 					m.loadingMessage = "Loading subworkflow metadata..."
 					m.loadingStartTime = time.Now()
-					return m, tea.Batch(m.loadingSpinner.Tick, m.fetchSubWorkflowMetadata(node))
+					return m, tea.Batch(m.loadingSpinner.Tick, fetch)
 				} else {
 					m.setStatusMessage("Cannot fetch subworkflow: no server connection (use --id flag)")
 					return m, getClearStatusCmd()
