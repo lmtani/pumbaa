@@ -5,149 +5,149 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/viewport"
+
+	"github.com/lmtani/pumbaa/internal/domain/workflow"
 	"github.com/lmtani/pumbaa/internal/interfaces/tui/common"
 )
 
 // renderInputsModal renders the inputs modal.
 func (m Model) renderInputsModal() string {
-	title := titleStyle.Render(common.IconInputs + " Workflow Inputs: " + m.metadata.Name)
-
-	content := renderModalViewportContent(
-		m.inputsModalViewport.View(),
-		m.inputsModalViewport.Width,
-		false,
-		"",
-	)
-
-	footer := m.modalFooter()
-
-	return m.renderStandardModal(title, content, footer)
+	return m.renderWorkflowModal(common.IconInputs, m.inputsModalViewport)
 }
 
 // renderOutputsModal renders the outputs modal.
 func (m Model) renderOutputsModal() string {
-	title := titleStyle.Render(common.IconOutputs + " Workflow Outputs: " + m.metadata.Name)
-
-	content := renderModalViewportContent(
-		m.outputsModalViewport.View(),
-		m.outputsModalViewport.Width,
-		false,
-		"",
-	)
-
-	footer := m.modalFooter()
-
-	return m.renderStandardModal(title, content, footer)
+	return m.renderWorkflowModal(common.IconOutputs, m.outputsModalViewport)
 }
 
 // renderOptionsModal renders the options modal.
 func (m Model) renderOptionsModal() string {
-	title := titleStyle.Render(common.IconOptions + " Workflow Options: " + m.metadata.Name)
-
-	content := renderModalViewportContent(
-		m.optionsModalViewport.View(),
-		m.optionsModalViewport.Width,
-		false,
-		"",
-	)
-
-	footer := m.modalFooter()
-
-	return m.renderStandardModal(title, content, footer)
+	return m.renderWorkflowModal(common.IconOptions, m.optionsModalViewport)
 }
 
-// formatWorkflowInputsForModal formats workflow inputs for display in the modal.
-// Uses the raw submitted inputs file (pre-Cromwell parsing) to reflect exactly
-// what the user submitted.
-func (m Model) formatWorkflowInputsForModal() string {
-	if m.metadata.SubmittedInputs == "" {
-		return mutedStyle.Render("No inputs available")
+func (m Model) renderWorkflowModal(icon string, vp viewport.Model) string {
+	title := m.standardModalTitle(icon + " " + m.workflowModalTitle)
+	content := renderModalViewportContent(vp.View(), vp.Width, false, "")
+	return m.renderStandardModal(title, content, m.modalFooter())
+}
+
+// subworkflowCall returns the call behind a subworkflow node, nil for the
+// root workflow. A subworkflow has no submitted files of its own: what it
+// received and returned are its call's inputs and outputs, recorded in the
+// parent's metadata whether or not the subworkflow itself has been loaded.
+func subworkflowCall(node *TreeNode) *workflow.Call {
+	if node != nil && node.Type == NodeTypeSubWorkflow {
+		return node.CallData
 	}
+	return nil
+}
 
-	var inputs map[string]any
-	if err := json.Unmarshal([]byte(m.metadata.SubmittedInputs), &inputs); err != nil {
-		return modalValueStyle.Render(m.metadata.SubmittedInputs)
+// workflowModalContent is what an inputs, outputs or options modal shows for
+// a workflow node, and what y copies from it.
+type workflowModalContent struct {
+	title  string
+	values map[string]any
+	raw    string // shown as it is: a submitted file that is not a JSON object
+	// copyText is the submitted file as it was sent when the modal shows one,
+	// else the listed values as JSON; copyLabel names it in the status bar.
+	copyText  string
+	copyLabel string
+}
+
+func (c workflowModalContent) empty() bool {
+	return len(c.values) == 0 && c.raw == ""
+}
+
+// submittedFile reads a file given at submission: its values when it is a JSON
+// object, else the text as it is.
+func submittedFile(text string) (values map[string]any, raw string) {
+	if text == "" {
+		return nil, ""
 	}
+	if err := json.Unmarshal([]byte(text), &values); err != nil {
+		return nil, text
+	}
+	return values, ""
+}
 
-	var sb strings.Builder
+// valuesJSON is how values that came from no file are copied.
+func valuesJSON(values map[string]any) string {
+	if len(values) == 0 {
+		return "{}"
+	}
+	data, err := json.MarshalIndent(values, "", "  ")
+	if err != nil {
+		return "{}"
+	}
+	return string(data)
+}
 
-	keys := make([]string, 0, len(inputs))
-	for k := range inputs {
+// workflowInputs returns what the inputs modal shows for a workflow node: the
+// inputs file as submitted for the root (raw when it is not a JSON object),
+// the call's inputs for a subworkflow.
+func (m Model) workflowInputs(node *TreeNode) workflowModalContent {
+	if call := subworkflowCall(node); call != nil {
+		return workflowModalContent{
+			title:  "Subworkflow Inputs: " + node.Name,
+			values: call.Inputs, copyText: valuesJSON(call.Inputs), copyLabel: "subworkflow inputs",
+		}
+	}
+	values, raw := submittedFile(m.metadata.SubmittedInputs)
+	return workflowModalContent{
+		title:  "Workflow Inputs: " + m.metadata.Name,
+		values: values, raw: raw, copyText: m.metadata.SubmittedInputs, copyLabel: "workflow inputs",
+	}
+}
+
+// workflowOutputs returns what the outputs modal shows for a workflow node.
+func (m Model) workflowOutputs(node *TreeNode) workflowModalContent {
+	if call := subworkflowCall(node); call != nil {
+		return workflowModalContent{
+			title:  "Subworkflow Outputs: " + node.Name,
+			values: call.Outputs, copyText: valuesJSON(call.Outputs), copyLabel: "subworkflow outputs",
+		}
+	}
+	return workflowModalContent{
+		title:  "Workflow Outputs: " + m.metadata.Name,
+		values: m.metadata.Outputs, copyText: valuesJSON(m.metadata.Outputs), copyLabel: "workflow outputs",
+	}
+}
+
+// workflowOptions returns what the options modal shows for a workflow node.
+// Options are given once, at submission, and every subworkflow runs with the
+// root's: on a subworkflow they are the root's, and the title says so.
+func (m Model) workflowOptions(node *TreeNode) workflowModalContent {
+	title := "Workflow Options: " + m.metadata.Name
+	if subworkflowCall(node) != nil {
+		title += " (inherited by " + node.Name + ")"
+	}
+	values, raw := submittedFile(m.metadata.SubmittedOptions)
+	return workflowModalContent{
+		title: title, values: values, raw: raw,
+		copyText: m.metadata.SubmittedOptions, copyLabel: "workflow options",
+	}
+}
+
+// formatValuesForModal lists values by name, skipping nulls; raw, when set,
+// is shown as is (a submitted file that is not a JSON object).
+func (m Model) formatValuesForModal(values map[string]any, raw string) string {
+	if raw != "" {
+		return modalValueStyle.Render(raw)
+	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 
-	for _, k := range keys {
-		v := inputs[k]
-		if v == nil {
-			continue
-		}
-		sb.WriteString(modalLabelStyle.Render(k) + "\n")
-		sb.WriteString(formatValueForModal(v, m.width-16) + "\n\n")
-	}
-
-	return sb.String()
-}
-
-// formatWorkflowOutputsForModal formats workflow outputs for display in the modal.
-func (m Model) formatWorkflowOutputsForModal() string {
-	if len(m.metadata.Outputs) == 0 {
-		return mutedStyle.Render("No outputs available")
-	}
-
 	var sb strings.Builder
-
-	// Sort keys for consistent display
-	keys := make([]string, 0, len(m.metadata.Outputs))
-	for k := range m.metadata.Outputs {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
 	for _, k := range keys {
-		v := m.metadata.Outputs[k]
-		// Skip null values
-		if v == nil {
+		if values[k] == nil {
 			continue
 		}
 		sb.WriteString(modalLabelStyle.Render(k) + "\n")
-		sb.WriteString(formatValueForModal(v, m.width-16) + "\n\n")
+		sb.WriteString(formatValueForModal(values[k], m.width-16) + "\n\n")
 	}
-
-	return sb.String()
-}
-
-// formatOptionsForModal formats workflow options for display in the modal.
-func (m Model) formatOptionsForModal() string {
-	if m.metadata.SubmittedOptions == "" {
-		return mutedStyle.Render("No options available")
-	}
-
-	// Parse the JSON options
-	var options map[string]any
-	if err := json.Unmarshal([]byte(m.metadata.SubmittedOptions), &options); err != nil {
-		// If it's not valid JSON, just return the raw string formatted
-		return modalValueStyle.Render(m.metadata.SubmittedOptions)
-	}
-
-	var sb strings.Builder
-
-	// Sort keys for consistent display
-	keys := make([]string, 0, len(options))
-	for k := range options {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	for _, k := range keys {
-		v := options[k]
-		// Skip null values
-		if v == nil {
-			continue
-		}
-		sb.WriteString(modalLabelStyle.Render(k) + "\n")
-		sb.WriteString(formatValueForModal(v, m.width-16) + "\n\n")
-	}
-
 	return sb.String()
 }

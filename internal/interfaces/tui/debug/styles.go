@@ -41,6 +41,12 @@ var (
 			Bold(true).
 			Foreground(common.PrimaryColor)
 
+	// modalTitleStyle titles the standard modals. renderCenteredModal puts a
+	// blank line under the title itself; titleStyle's bottom margin would
+	// add a second one that the viewports' height budget does not count,
+	// pushing the modal's top border off the screen.
+	modalTitleStyle = titleStyle.UnsetMarginBottom()
+
 	searchBadgeStyle = lipgloss.NewStyle().
 				Foreground(common.BadgeFg).
 				Background(common.BadgeSearchBg).

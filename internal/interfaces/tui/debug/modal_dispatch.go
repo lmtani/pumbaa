@@ -1,7 +1,6 @@
 package debug
 
 import (
-	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -25,6 +24,7 @@ func (m Model) modalDispatches() []modalDispatch {
 			active: func(m Model) bool { return m.activeModal == ModalHelp },
 			view:   Model.renderHelpOverlay,
 			handle: Model.handleHelpKeys,
+			resize: func(m *Model) tea.Cmd { m.resizeHelpViewport(); return nil },
 		},
 		{
 			active: func(m Model) bool { return m.activeModal == ModalLog },
@@ -137,11 +137,4 @@ func (m *Model) resizeActiveModal() tea.Cmd {
 		}
 	}
 	return nil
-}
-
-func (m Model) handleHelpKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if key.Matches(msg, m.keys.Help) || key.Matches(msg, m.keys.Escape) {
-		m.activeModal = ModalNone
-	}
-	return m, nil
 }
