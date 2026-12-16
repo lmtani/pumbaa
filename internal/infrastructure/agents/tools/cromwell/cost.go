@@ -97,7 +97,7 @@ func (h *CostHandler) Handle(ctx context.Context, input types.Input) (types.Outp
 			parts["machines_cromwell_could_not_price_attempts"] = b.ListParts.CatalogAttempts
 		}
 		data["list_price_parts"] = parts
-		data["list_price_note"] = "list_price_usd is Cromwell's own figure wherever Cromwell priced the VM (taken as it is, not recomputed), plus what pumbaa priced itself from the cloud's public price list: the GPUs Cromwell never prices and the machine types it cannot price (list_price_parts splits the total this way). It is the more complete figure — prefer it, say it is an estimate at list prices, and never add it to cost_usd"
+		data["list_price_note"] = "list_price_usd is Cromwell's own figure wherever Cromwell priced the VM (taken as it is: pumbaa does not check it), plus what pumbaa priced itself from the cloud's public price list: the GPUs Cromwell never prices and the machine types it cannot price (list_price_parts splits the total this way). It is the more complete figure — prefer it, say it is an estimate at list prices, and never add it to cost_usd"
 	}
 	if len(b.PricingGaps) > 0 {
 		gaps := make([]map[string]string, 0, len(b.PricingGaps))

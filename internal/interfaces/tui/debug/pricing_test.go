@@ -521,7 +521,8 @@ func TestCostModalSaysWhatTheEstimateIsMadeOf(t *testing.T) {
 	content := m.buildCostContent()
 	for _, want := range []string{
 		"≈$3.82  at list prices of 2026-12-16",
-		"$   1.00  Cromwell's own rates where it priced the VM, taken as they are",
+		"$   1.00  Cromwell's own rates where it priced the VM, not checked by pumbaa",
+		"pumbaa prices only GPUs and the machines Cromwell could not price",
 		"+ $   1.70  1 attempt Cromwell could not price, the whole machine at list price (GPUs $1.12 of it)",
 		"+ $   1.12  GPUs Cromwell leaves out of the VMs it priced",
 	} {

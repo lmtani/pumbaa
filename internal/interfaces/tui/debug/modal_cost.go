@@ -286,13 +286,14 @@ func costProblemsLine(problems []string, width int) string {
 	return common.Truncate(line, max(width, 40))
 }
 
-// listPriceNote says how old the list prices are.
+// listPriceNote says how old the list prices are, and that pumbaa prices
+// only what Cromwell leaves out: the rest is Cromwell's figure, unchecked.
 func listPriceNote(b *workflow.CostBreakdown) string {
 	note := "at list prices"
 	if !b.PricesAsOf.IsZero() {
 		note += " of " + b.PricesAsOf.Local().Format("2006-01-02")
 	}
-	return note
+	return note + " — pumbaa prices only GPUs and the machines Cromwell could not price"
 }
 
 // listPartLines says what the estimate is made of, one line per source:
@@ -303,7 +304,7 @@ func listPartLines(p workflow.ListParts) []string {
 	var lines []string
 	sign := "  "
 	if p.Cromwell >= 0.005 {
-		lines = append(lines, fmt.Sprintf("    $%7.2f  Cromwell's own rates where it priced the VM, taken as they are (\"same\" below)", p.Cromwell))
+		lines = append(lines, fmt.Sprintf("    $%7.2f  Cromwell's own rates where it priced the VM, not checked by pumbaa (\"same\" below)", p.Cromwell))
 		sign = "+ "
 	}
 	if p.Catalog >= 0.005 {
