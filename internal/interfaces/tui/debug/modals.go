@@ -11,9 +11,32 @@ import (
 	"github.com/lmtani/pumbaa/internal/interfaces/tui/common"
 )
 
+// standardModalRoom is the width a standard modal leaves for text, inside its
+// border and padding: the width of its viewport.
+func (m Model) standardModalRoom() int {
+	return m.width - 10
+}
+
+// standardModalTitle titles a standard modal. The viewport's height counts one
+// line for the title: a name too long for the modal is cut, where wrapping it
+// would push the modal's top border off the screen.
+func (m Model) standardModalTitle(text string) string {
+	return modalTitleStyle.Render(common.TruncateWidth(text, m.standardModalRoom()))
+}
+
 // modalFooter generates the footer for modals, including copy feedback if present.
 func (m Model) modalFooter() string {
-	return m.modalFooterWithHints("↑↓ scroll", "←→ pan", "y copy", "esc close")
+	return m.fitModalFooter(m.modalFooterWithHints("↑↓ scroll", "←→ pan", "y copy", "esc close"), m.standardModalRoom())
+}
+
+// fitModalFooter keeps a footer on the one line the viewport's height counts
+// for it. With no room for the key hints and a status message, the message
+// stays: it is the news, the keys are not.
+func (m Model) fitModalFooter(footer string, width int) string {
+	if m.statusMessage != "" && lipgloss.Width(footer) > width {
+		footer = temporaryStatusStyle.Render(m.statusMessage)
+	}
+	return truncateLinesToWidth(footer, width)
 }
 
 func (m Model) modalFooterWithHints(hints ...string) string {

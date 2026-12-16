@@ -181,6 +181,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// list every task twice.
 		node := m.subWorkflowNode(msg.nodeID, msg.workflowID)
 		if node != nil && node.CallData != nil && node.CallData.SubWorkflowMetadata == nil && len(node.Children) == 0 {
+			selected := m.selectedNode()
 			node.CallData.SubWorkflowMetadata = msg.metadata
 			// Rebuild children for this node
 			tree.AddSubWorkflowChildren(node, msg.metadata, node.Depth+1)
@@ -188,6 +189,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.restoreWatchStateInSubtree(node)...)
 			m.refreshDependencies() // before the details re-render below
 			m.updateSearchFilter()
+			m.keepSelection(selected)
 		}
 		cmds = append(cmds, m.resumeJump(msg.workflowID))
 		if m.failureExpandActive {
@@ -331,6 +333,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return model, cmd
 		}
+		next.dropAbandonedJump()
 		resolve := next.ensureSelectedLineage()
 		return next, tea.Batch(cmd, resolve)
 	}

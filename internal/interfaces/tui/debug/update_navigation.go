@@ -75,6 +75,23 @@ func (m *Model) changeSelectedNode(newCursor int) {
 	m.updateDetailsContent()
 }
 
+// keepSelection puts the cursor back on node after the rows around it changed.
+// The cursor is a row number: tasks added above it (a subworkflow that
+// loaded) would hand the selection, and a modal open on it, to whatever row
+// slid into its place.
+func (m *Model) keepSelection(node *TreeNode) {
+	if node == nil || m.selectedNode() == node {
+		return
+	}
+	for i, n := range m.nodes {
+		if n == node {
+			m.cursor = i
+			m.updateDetailsContent()
+			return
+		}
+	}
+}
+
 func (m *Model) expandAll(node *TreeNode) {
 	node.Expanded = true
 	for _, child := range node.Children {

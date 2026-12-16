@@ -86,6 +86,40 @@ func TestModalsFitTheTerminal(t *testing.T) {
 	}
 }
 
+// A title or a footer that wraps adds a line the height budget does not count:
+// a long workflow name in the title, a long message next to the key hints.
+func TestModalTitlesAndFootersStayOnOneLine(t *testing.T) {
+	name := strings.Repeat("GermlineVariantCalling", 6)
+	modals := map[string]ModalKind{
+		"inputs": ModalInputs, "outputs": ModalOutputs, "options": ModalOptions,
+		"call inputs": ModalCallInputs, "call outputs": ModalCallOutputs, "command": ModalCallCommand,
+		"error": ModalError,
+	}
+	for _, size := range []struct{ w, h int }{{60, 20}, {80, 24}, {100, 30}, {160, 64}} {
+		for label, kind := range modals {
+			for _, status := range []string{"", "✓ Copied subworkflow outputs!", "✗ Copy failed: " + name} {
+				m := testModel(t, size.w, size.h)
+				m.activeModal = kind
+				m.workflowModalTitle = "Workflow Options: " + name + " (inherited by " + name + ")"
+				m.nodes[m.cursor].Name = name
+				m.statusMessage = status
+				m.resizeActiveModal()
+
+				view := m.View()
+				if got := lipgloss.Height(view); got != size.h {
+					t.Errorf("%s modal at %dx%d with status %q has height %d, want %d", label, size.w, size.h, status, got, size.h)
+				}
+				if got := lipgloss.Width(view); got > size.w {
+					t.Errorf("%s modal at %dx%d with status %q has width %d", label, size.w, size.h, status, got)
+				}
+				if status != "" && !strings.Contains(view, status[:len("✓ Copied")]) {
+					t.Errorf("%s modal at %dx%d lost the status message %q", label, size.w, size.h, status)
+				}
+			}
+		}
+	}
+}
+
 // TestWorkflowPanelShowsTheLocalNote covers the run's description in the
 // workflow panel, including the wrapping a long one needs.
 func TestWorkflowPanelShowsTheLocalNote(t *testing.T) {

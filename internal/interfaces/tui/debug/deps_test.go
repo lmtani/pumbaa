@@ -448,7 +448,6 @@ func TestPendingJumpAnswersOnlyToItsOwnSubworkflow(t *testing.T) {
 	if m.depJump == nil || m.depJump.waiting != "sub1" {
 		t.Fatalf("the jump should be waiting for sub1, got %+v", m.depJump)
 	}
-	selectNamed(t, &m, "Prep") // the user moved on while it loads
 
 	// Another subworkflow loads, another fails: none of the jump's business.
 	other := nodeOfRun(t, m, "sub0")
@@ -456,8 +455,8 @@ func TestPendingJumpAnswersOnlyToItsOwnSubworkflow(t *testing.T) {
 	m = updated.(Model)
 	updated, _ = m.Update(subWorkflowErrorMsg{nodeID: "x", workflowID: "inner0", err: fmt.Errorf("boom")})
 	m = updated.(Model)
-	if got := m.nodes[m.cursor].Name; got != "Prep" {
-		t.Errorf("an unrelated load moved the cursor to %q", got)
+	if got := m.nodes[m.cursor]; got != nodeOfRun(t, m, "sub1") {
+		t.Errorf("an unrelated load moved the cursor to %q", got.Name)
 	}
 	if m.depJump == nil {
 		t.Fatal("an unrelated load or failure should leave the jump pending")
@@ -467,6 +466,141 @@ func TestPendingJumpAnswersOnlyToItsOwnSubworkflow(t *testing.T) {
 	m = settleWithin(t, m, own, 10)
 	if got := m.nodes[m.cursor]; got.Name != "Work" || m.depJump != nil {
 		t.Errorf("its own answer should take the jump to Work, got %q (pending %v)", got.Name, m.depJump != nil)
+	}
+}
+
+// A pending jump used to land whatever the user had done since: the answer
+// moved the cursor away from the task they had gone to, and under a modal
+// opened on it — which then named one task and listed another's values.
+func TestPendingJumpIsDroppedOnceTheUserMovesOn(t *testing.T) {
+	pending := func(t *testing.T) (Model, tea.Cmd) {
+		t.Helper()
+		m, _ := depsModel(t)
+		selectNamed(t, &m, "Report")
+		answer := m.jumpUpstream()
+		if m.depJump == nil || m.statusMessage != "Loading Sub..." {
+			t.Fatalf("u on Report should be waiting for Sub, got %+v, status %q", m.depJump, m.statusMessage)
+		}
+		return m, answer
+	}
+
+	t.Run("a key that moves the cursor", func(t *testing.T) {
+		m, answer := pending(t)
+		m = pressKey(t, m, "k") // up, off the subworkflow being loaded
+		moved := m.nodes[m.cursor]
+		if m.depJump != nil || m.statusMessage != "" {
+			t.Errorf("the jump should be over as soon as the cursor leaves: pending %v, status %q", m.depJump != nil, m.statusMessage)
+		}
+
+		m = settleWithin(t, m, answer, 10)
+		if got := m.nodes[m.cursor]; got != moved {
+			t.Errorf("the answer moved the cursor from %q to %q", moved.Name, got.Name)
+		}
+		if got := taskList(treeNode(t, m, "Sub")); got != "Align Merge" {
+			t.Errorf("the subworkflow still loads into the tree, got %q", got)
+		}
+	})
+
+	t.Run("a modal opened on another task", func(t *testing.T) {
+		m, answer := pending(t)
+		selectNamed(t, &m, "Prep")
+		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+		m = updated.(Model)
+		if m.activeModal != ModalCallInputs || m.depJump != nil {
+			t.Fatalf("1 on Prep should open its inputs and end the jump: modal %v, pending %v", m.activeModal, m.depJump != nil)
+		}
+
+		m = settleWithin(t, m, answer, 10)
+		view := m.View()
+		if got := m.nodes[m.cursor].Name; got != "Prep" || !strings.Contains(view, "Inputs: Prep") || !strings.Contains(view, "gs://in/reads") {
+			t.Errorf("the modal should still be Prep's, cursor on %q:\n%s", got, view)
+		}
+	})
+
+	t.Run("a modal opened on the subworkflow itself", func(t *testing.T) {
+		m, answer := pending(t)
+		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+		m = updated.(Model)
+		if m.activeModal != ModalInputs || m.depJump != nil {
+			t.Fatalf("1 on Sub should open its inputs and end the jump: modal %v, pending %v", m.activeModal, m.depJump != nil)
+		}
+
+		m = settleWithin(t, m, answer, 10)
+		if got := m.nodes[m.cursor].Name; got != "Sub" {
+			t.Errorf("the answer moved the cursor under the open modal, to %q", got)
+		}
+	})
+
+	// The cursor can leave without a key: nothing told the jump, so it finds
+	// out when its answer comes.
+	t.Run("found out when the answer comes", func(t *testing.T) {
+		m, answer := pending(t)
+		selectNamed(t, &m, "Prep")
+
+		m = settleWithin(t, m, answer, 10)
+		if got := m.nodes[m.cursor].Name; got != "Prep" || m.depJump != nil || m.statusMessage != "" {
+			t.Errorf("the answer should leave the cursor on Prep, got %q (pending %v, status %q)", got, m.depJump != nil, m.statusMessage)
+		}
+	})
+
+	t.Run("a key that leaves the cursor where it is", func(t *testing.T) {
+		m, answer := pending(t)
+		m = pressKey(t, m, ">") // widens the tree panel
+		if m.depJump == nil {
+			t.Fatal("the user is still on the subworkflow: the jump should stay pending")
+		}
+
+		m = settleWithin(t, m, answer, 10)
+		if got := m.nodes[m.cursor].Name; got != "Merge" {
+			t.Errorf("the pending u should have gone on to Merge, got %q", got)
+		}
+	})
+}
+
+// The cursor is a row number: a subworkflow that loaded above it pushed the
+// selection onto whatever row slid into its place.
+func TestLoadingASubworkflowKeepsTheSelection(t *testing.T) {
+	for _, name := range []string{"Prep", "Sub", "Report"} {
+		m, _ := depsModel(t)
+		selectNamed(t, &m, name)
+
+		m = loadSub(t, m)
+
+		if got := m.nodes[m.cursor].Name; got != name {
+			t.Errorf("with %s selected, loading Sub moved the selection to %q", name, got)
+		}
+		if name == "Report" && !strings.Contains(m.detailViewport.View(), "Report") {
+			t.Errorf("the details should still be Report's:\n%s", m.detailViewport.View())
+		}
+	}
+}
+
+// The wait is what the first line is there to say, and it comes last: at 100
+// columns the panel cut it off, at 110 half of it.
+func TestWaitedOnShowsTheWaitOnANarrowPanel(t *testing.T) {
+	for _, width := range []int{80, 100, 110, 120, 160} {
+		wf, fetcher := depsFixture()
+		m := timelineTestModel(t, wf, fetcher, width, 50)
+		m = loadSub(t, m)
+		selectNamed(t, &m, "Merge")
+
+		view := m.View()
+		if !strings.Contains(view, "last to end · started +1m0s after") {
+			t.Errorf("at %d columns the wait is cut:\n%s", width, view)
+		}
+		if h, w := lipgloss.Height(view), lipgloss.Width(view); h != 50 || w > width {
+			t.Errorf("at %d columns the view is %dx%d", width, w, h)
+		}
+	}
+
+	// With room for it, the wait stays on the line of the task it is about.
+	m, _ := depsModel(t)
+	m = loadSub(t, m)
+	selectNamed(t, &m, "Merge")
+	for _, line := range strings.Split(m.renderDependencySection(m.selectedNode()), "\n") {
+		if strings.Contains(line, "Align[1]") && !strings.Contains(line, "+1m0s") {
+			t.Errorf("at 160 columns the wait should follow the time: %q", line)
+		}
 	}
 }
 

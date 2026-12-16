@@ -136,7 +136,7 @@ func (m Model) handleInputsModalKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.activeModal = ModalNone
 		},
 		onCopy: func(m *Model) tea.Cmd {
-			return copyToClipboard(m.getRawInputsJSON(), "workflow inputs")
+			return copyToClipboard(m.workflowModalCopy, m.workflowModalCopyAs)
 		},
 	}
 	cmd, handled := m.handleViewportModalKeys(msg, &m.inputsModalViewport, actions)
@@ -152,7 +152,7 @@ func (m Model) handleOutputsModalKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.activeModal = ModalNone
 		},
 		onCopy: func(m *Model) tea.Cmd {
-			return copyToClipboard(m.getRawOutputsJSON(), "workflow outputs")
+			return copyToClipboard(m.workflowModalCopy, m.workflowModalCopyAs)
 		},
 	}
 	cmd, handled := m.handleViewportModalKeys(msg, &m.outputsModalViewport, actions)
@@ -168,7 +168,7 @@ func (m Model) handleOptionsModalKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.activeModal = ModalNone
 		},
 		onCopy: func(m *Model) tea.Cmd {
-			return copyToClipboard(m.getRawOptionsJSON(), "workflow options")
+			return copyToClipboard(m.workflowModalCopy, m.workflowModalCopyAs)
 		},
 	}
 	cmd, handled := m.handleViewportModalKeys(msg, &m.optionsModalViewport, actions)
