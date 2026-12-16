@@ -45,7 +45,13 @@ func (m Model) renderHeader() string {
 		right += durationBadgeStyle.Render(formatDuration(duration))
 	}
 	if m.totalCost > 0 {
-		right += costBadgeStyle.Render(fmt.Sprintf("$%.4f", m.totalCost))
+		total := fmt.Sprintf("$%.4f", m.totalCost)
+		if m.estimatePending() {
+			// Cromwell said it could not price everything, and Pumbaa's
+			// reading is not here (yet) to stand next to it.
+			total += " ⚠"
+		}
+		right += costBadgeStyle.Render(total)
 	}
 	if m.listPriceTotal > 0 {
 		// Pumbaa's reading at list prices, shown when Cromwell's total is

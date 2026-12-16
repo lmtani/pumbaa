@@ -237,6 +237,39 @@ type VMQuote struct {
 	Basis      QuoteBasis
 }
 
+// AttemptPrice is what one attempt cost by each reading, over its billable VM
+// time: Cromwell's own rate next to the list price. The two are never summed.
+type AttemptPrice struct {
+	// Hours is the billable VM time; zero for a cache hit.
+	Hours float64
+	// Cromwell is the dollars at Cromwell's rate; zero when it had none.
+	Cromwell float64
+	// NoCromwellRate says Cromwell tried to price the VM and could not.
+	NoCromwellRate bool
+	// Quote is the hourly list price, and List and GPU the dollars at it over
+	// Hours. Quoted is false when the list has no price for this VM.
+	Quote  VMQuote
+	Quoted bool
+	List   float64
+	GPU    float64
+}
+
+// Attempt prices one attempt both ways, anchoring a running one at now, as the
+// breakdown does for a whole run. p may be nil: then only Cromwell's side is
+// filled.
+func (p *PriceList) Attempt(call Call) AttemptPrice {
+	cost := priceAttempt(call, p, time.Now())
+	price := AttemptPrice{
+		Hours:          cost.hours,
+		Cromwell:       cost.actual,
+		NoCromwellRate: call.VMCostPerHour < 0,
+		List:           cost.list,
+		GPU:            cost.gpu,
+	}
+	price.Quote, price.Quoted = p.Quote(call)
+	return price
+}
+
 // Quote prices the VM an attempt ran on. It reports false when the attempt
 // cannot be priced in dollars at all: no VM ran (a cache hit, a local
 // backend), or Cromwell had no rate and the list has none either.

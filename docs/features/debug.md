@@ -184,7 +184,11 @@ Press ++"$"++ to open the per-task cost breakdown modal.
 
 Cromwell prices a VM by its cores and memory only, and only for the machine families it knows (N1, N2, N2D). A GPU is left out of its figure without a warning, and a task on any other family (`predefinedMachineType: g2-standard-8`, an E2, a C3...) gets no price at all, which makes the run's total come back as zero.
 
-When a run has either, the modal shows a second column and a second total: **Pumbaa's estimate** at Google Cloud's list prices. It is Cromwell's own figure wherever that is complete, plus the GPUs it left out and the machines it could not price, read from the machine type itself (a `g2-standard-8` is billed for its 32 GB and its L4, whatever `memory` the task asked for). The header shows it as `≈$`. A run Cromwell priced whole looks as it always did.
+When a run has either, the modal shows a second column and a second total: **Pumbaa's estimate** at Google Cloud's list prices. It is Cromwell's own figure wherever that is complete, plus the GPUs it left out and the machines it could not price, read from the machine type itself (a `g2-standard-8` is billed for its 32 GB and its L4, whatever `memory` the task asked for). A run Cromwell priced whole looks as it always did.
+
+The header shows the estimate as `≈$`, next to Cromwell's total, without opening the modal: when Cromwell says it could not price some calls, the subworkflows are fetched in the background (the calls it gave up on are usually inside one) and priced. Until the estimate arrives, or when it cannot be had, Cromwell's total carries a `⚠`: it is known to be short. Two cases still wait for the modal to be opened: a run being watched (++w++), and a GPU attached to a machine Cromwell does price inside a subworkflow, which Cromwell reports no problem for.
+
+The details of a task name the machine type and the GPUs it asked for, say whether the attempt ran on a spot or an on-demand VM, and show its cost by both readings: Cromwell's rate, or that it had none, and Pumbaa's hourly list price with the GPU's part of it.
 
 - It is an **estimate at list prices**: no committed-use or negotiated discounts, and no disks (Cromwell's figure has none either, so the two stay comparable). The billing export is the authority.
 - Only a machine type the task names can be priced. When the task names none, Cromwell sizes a custom machine and does not record which; such a task Cromwell could not price stays in resource-hours (`~`).

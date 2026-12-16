@@ -201,3 +201,184 @@ func TestPricesForAnotherWorkflowAreIgnored(t *testing.T) {
 			m.prices, m.listPriceTotal, m.pricesInFlight)
 	}
 }
+
+// nestedGPUFixture is a root whose GPU task sits in a subworkflow the tree has
+// not loaded, as in the run that prompted this: Cromwell prices the rest and
+// reports the task it could not.
+func nestedGPUFixture() (*WorkflowMetadata, *fakeFetcher) {
+	sub := &WorkflowMetadata{ID: "sub", Name: "Sub", Calls: map[string][]workflow.Call{
+		"Sub.Variants": {gpuCall("Sub.Variants")},
+	}}
+	root := func(inline *WorkflowMetadata) *WorkflowMetadata {
+		subCall := workflow.Call{Name: "Main.Sub", ShardIndex: -1, Attempt: 1, Status: workflow.StatusSucceeded,
+			Start: at(0), End: at(120), SubWorkflowID: "sub", SubWorkflowMetadata: inline}
+		return &WorkflowMetadata{ID: "main", Name: "Main", Status: workflow.StatusSucceeded, Start: at(0), End: at(120),
+			Calls: map[string][]workflow.Call{
+				"Main.Align": {pricedCall("Main.Align")},
+				"Main.Sub":   {subCall},
+			}}
+	}
+	return root(nil), &fakeFetcher{expanded: map[string]*WorkflowMetadata{"sub": sub, "main": root(sub)}}
+}
+
+var couldNotPrice = workflow.ServerCost{Total: 0.50, Problems: []string{"Couldn't find valid vmCostPerHour for Sub.Variants.-1.1"}}
+
+// The GPU task is inside a subworkflow the screen does not load on opening,
+// so nothing asked for its price and the header showed Cromwell's short total
+// alone until the cost breakdown was opened. Cromwell saying it could not
+// price some calls is the cue to go and get them.
+func TestHeaderGetsTheEstimateWithoutOpeningTheBreakdown(t *testing.T) {
+	root, fetcher := nestedGPUFixture()
+	pricer := &countingPricer{}
+	m := pricingModel(t, root, fetcher, pricer)
+
+	updated, cmd := m.Update(costLoadedMsg{cost: couldNotPrice})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("Cromwell could not price a call the root does not hold: the subworkflows should be fetched")
+	}
+	if header := m.renderHeader(); !strings.Contains(header, "$0.5000 ⚠") || strings.Contains(header, "≈$") {
+		t.Errorf("until the estimate arrives the header should flag Cromwell's total as short:\n%s", header)
+	}
+
+	m = settle(m, cmd)
+
+	if header := m.renderHeader(); !strings.Contains(header, "≈$2.2000") || strings.Contains(header, "⚠") {
+		t.Errorf("the header should carry the estimate (0.50 + 2h × 0.85) and drop the flag:\n%s", header)
+	}
+	if got := strings.Join(fetcher.fetches, ","); got != "main expand=true" {
+		t.Errorf("fetches = %q, want the expanded root once", got)
+	}
+	if m.activeModal != ModalNone {
+		t.Error("nothing should have been opened for it")
+	}
+
+	// The breakdown, opened later, reuses both answers.
+	m = pressKey(t, m, "$")
+	if len(fetcher.fetches) != 1 || len(pricer.asked) != 1 {
+		t.Errorf("opening the breakdown asked again: fetches %v, pricer %d times", fetcher.fetches, len(pricer.asked))
+	}
+}
+
+func TestSubworkflowsAreNotFetchedForTheEstimateWhenThereIsNoNeed(t *testing.T) {
+	// Cromwell priced everything: nothing says the estimate would differ.
+	root, fetcher := nestedGPUFixture()
+	m := pricingModel(t, root, fetcher, &countingPricer{})
+	if _, cmd := m.Update(costLoadedMsg{cost: workflow.ServerCost{Total: 0.50}}); cmd != nil {
+		t.Error("no problem reported: the subworkflows should not be fetched on opening")
+	}
+
+	// Watching: each refresh drops what was fetched, and the whole run would
+	// be downloaded again every time.
+	m = pricingModel(t, root, fetcher, &countingPricer{})
+	m.watchActive = true
+	if _, cmd := m.Update(costLoadedMsg{cost: couldNotPrice}); cmd != nil {
+		t.Error("while watching the subworkflows should be left for the breakdown to fetch")
+	}
+
+	// No pricer: there would be no estimate to show for it.
+	m = pricingModel(t, root, fetcher, nil)
+	updated, cmd := m.Update(costLoadedMsg{cost: couldNotPrice})
+	if cmd != nil {
+		t.Error("without a pricer there is nothing to fetch the subworkflows for")
+	}
+	if header := updated.(Model).renderHeader(); !strings.Contains(header, "$0.5000 ⚠") {
+		t.Errorf("Cromwell's total is short all the same, and the header should say so:\n%s", header)
+	}
+	if len(fetcher.fetches) != 0 {
+		t.Errorf("fetches = %v, want none", fetcher.fetches)
+	}
+}
+
+// The details of a task used to say nothing of its machine or its GPU, and to
+// show no cost at all where Cromwell had no rate.
+func TestTaskDetailsShowTheMachineTheGPUAndBothCosts(t *testing.T) {
+	onDemand := gpuCall("GPU.Variants")
+	spot := pricedCall("GPU.Align")
+	spot.RanPreemptible, spot.Zones, spot.Preemptible = true, "us-east1-b", "3"
+	wf := &WorkflowMetadata{ID: "gpu", Name: "GPU", Status: workflow.StatusSucceeded, Start: at(0), End: at(120),
+		Calls: map[string][]workflow.Call{"GPU.Variants": {onDemand}, "GPU.Align": {spot}}}
+	m := pricingModel(t, wf, &fakeFetcher{}, &countingPricer{})
+
+	// Before the prices arrive.
+	details := m.renderDetailsContent(treeNode(t, m, "Variants"))
+	for _, want := range []string{"Machine: g2-standard-8", "GPU: 1 × nvidia-l4", "Ran on: on-demand VM", "Cromwell: no rate for this VM", "looking up list prices"} {
+		if !strings.Contains(details, want) {
+			t.Errorf("GPU task before the prices, missing %q:\n%s", want, details)
+		}
+	}
+
+	m = settle(m, m.priceCmd(m.metadata))
+
+	details = m.renderDetailsContent(treeNode(t, m, "Variants"))
+	for _, want := range []string{"Pumbaa: ≈$0.8500/h at list prices", "of which GPU: $0.5600/h", "This attempt: ≈$1.70 over 2h0m"} {
+		if !strings.Contains(details, want) {
+			t.Errorf("GPU task after the prices, missing %q:\n%s", want, details)
+		}
+	}
+	if strings.Contains(details, "looking up") {
+		t.Errorf("the lookup is over:\n%s", details)
+	}
+
+	// A task Cromwell priced whole: its rate, as before, and no second reading.
+	details = m.renderDetailsContent(treeNode(t, m, "Align"))
+	for _, want := range []string{"Ran on: spot VM", "VM Cost/Hour: $0.2500", "This attempt: $0.50 over 2h0m"} {
+		if !strings.Contains(details, want) {
+			t.Errorf("priced task, missing %q:\n%s", want, details)
+		}
+	}
+	for _, gone := range []string{"Pumbaa", "Machine:", "GPU:"} {
+		if strings.Contains(details, gone) {
+			t.Errorf("priced task should not mention %q:\n%s", gone, details)
+		}
+	}
+}
+
+// A GPU attached to a machine Cromwell does price: its rate stands, flagged as
+// leaving the GPU out, with the list price next to it.
+func TestTaskDetailsAddTheGPUCromwellLeavesOut(t *testing.T) {
+	call := pricedCall("GPU.Train")
+	call.GPUType, call.GPUCount, call.Zones = "nvidia-tesla-t4", 2, "us-east1-b"
+	wf := &WorkflowMetadata{ID: "gpu", Name: "GPU", Status: workflow.StatusSucceeded, Start: at(0), End: at(120),
+		Calls: map[string][]workflow.Call{"GPU.Train": {call}}}
+	m := pricingModel(t, wf, &fakeFetcher{}, &countingPricer{})
+	m = settle(m, m.priceCmd(m.metadata))
+
+	details := m.renderDetailsContent(treeNode(t, m, "Train"))
+
+	for _, want := range []string{
+		"GPU: 2 × nvidia-tesla-t4",
+		"VM Cost/Hour: $0.2500 (Cromwell, no GPU)",
+		"Pumbaa: ≈$1.3700/h at list prices", // 0.25 + 2 × 0.56
+		"of which GPU: $1.1200/h",
+		"This attempt: $0.50 by Cromwell · ≈$2.74 with the GPU over 2h0m",
+	} {
+		if !strings.Contains(details, want) {
+			t.Errorf("missing %q:\n%s", want, details)
+		}
+	}
+}
+
+// A subworkflow loaded into the tree brings machines nothing asked about yet.
+func TestLoadingASubworkflowIntoTheTreePricesItsMachines(t *testing.T) {
+	root, fetcher := nestedGPUFixture()
+	pricer := &countingPricer{}
+	m := pricingModel(t, root, fetcher, pricer)
+
+	m = settle(m, m.fetchSubWorkflowMetadata(treeNode(t, m, "Sub")))
+
+	if len(pricer.asked) != 1 || len(pricer.asked[0].Machines) != 1 {
+		t.Fatalf("pricer asked %+v, want the subworkflow's machine once", pricer.asked)
+	}
+	if details := m.renderDetailsContent(treeNode(t, m, "Variants")); !strings.Contains(details, "Pumbaa: ≈$0.8500/h") {
+		t.Errorf("the task's details should have its list price:\n%s", details)
+	}
+}
+
+func TestAttemptDollarsKeepsFractionsOfACent(t *testing.T) {
+	for usd, want := range map[float64]string{0.0021: "$0.0021", 0.5: "$0.50", 12.345: "$12.35"} {
+		if got := attemptDollars(usd); got != want {
+			t.Errorf("attemptDollars(%v) = %q, want %q", usd, got, want)
+		}
+	}
+}

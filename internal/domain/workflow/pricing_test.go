@@ -324,3 +324,30 @@ func TestCostBreakdownCountsHoursOfUnpricedVMs(t *testing.T) {
 		t.Error("with no price list the task should fall back to resource-hours")
 	}
 }
+
+// One attempt priced both ways, for the task's details: the VM Cromwell could
+// not price gets its list price, the one it priced whole needs nothing added.
+func TestAttemptPricesBothReadings(t *testing.T) {
+	list := NewPriceList()
+	g2 := g2Call(2)
+	list.SetMachine(g2.machineSpec(), MachineRate{PerHour: 0.85, GPUPerHour: 0.56, BuiltInGPUs: 1})
+
+	gpu := list.Attempt(g2)
+	if !gpu.NoCromwellRate || gpu.Cromwell != 0 || !gpu.Quoted || gpu.Quote.Basis != QuoteCatalog {
+		t.Errorf("G2 attempt = %+v, want no Cromwell rate and a catalog quote", gpu)
+	}
+	if !approx(gpu.Hours, 2) || !approx(gpu.List, 1.70) || !approx(gpu.GPU, 1.12) {
+		t.Errorf("G2 attempt = %.2fh, $%.2f list, $%.2f GPU; want 2h, $1.70, $1.12", gpu.Hours, gpu.List, gpu.GPU)
+	}
+
+	plain := list.Attempt(n1Call("WF.Align", 2, 0.25))
+	if plain.NoCromwellRate || !approx(plain.Cromwell, 0.50) || !plain.Quoted || plain.Quote.Basis != QuoteCromwell || !approx(plain.List, 0.50) {
+		t.Errorf("N1 attempt = %+v, want Cromwell's $0.50 on both sides", plain)
+	}
+
+	// Without a price list only Cromwell's side is there.
+	var none *PriceList
+	if unpriced := none.Attempt(g2); unpriced.Quoted || unpriced.List != 0 || !unpriced.NoCromwellRate || !approx(unpriced.Hours, 2) {
+		t.Errorf("without a list = %+v, want the hours and nothing quoted", unpriced)
+	}
+}

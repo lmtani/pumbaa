@@ -2,6 +2,8 @@ package debug
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -87,6 +89,7 @@ func (m Model) handlePricesLoaded(msg pricesLoadedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.prices = m.prices.Merged(msg.prices)
 	m.refreshListPrice()
+	m.updateDetailsContent() // the selected task's cost may have a list price now
 	if m.activeModal == ModalCost {
 		m.costViewport.SetContent(m.buildCostContent())
 	}
@@ -108,4 +111,94 @@ func (m *Model) refreshListPrice() {
 	if breakdown.SubworkflowsPending == 0 && breakdown.ListPriceDiffers() {
 		m.listPriceTotal = breakdown.ListTotal
 	}
+}
+
+// priceWhatCromwellCouldNot fetches the subworkflows once Cromwell has said it
+// could not price some calls and the root does not hold them all: the calls it
+// gave up on are the ones the estimate is for, and they are usually inside a
+// subworkflow the screen has not loaded. Without this the header would show
+// Cromwell's short total alone until the cost breakdown was opened.
+//
+// One request, shared with the breakdown and the timeline. Not while watching:
+// each refresh drops what was fetched, and this would download the whole run
+// again every time.
+func (m *Model) priceWhatCromwellCouldNot() tea.Cmd {
+	if m.pricer == nil || m.metadata == nil || len(m.costProblems) == 0 || m.watchActive {
+		return nil
+	}
+	if m.displayCostBreakdown().SubworkflowsPending == 0 {
+		return nil
+	}
+	return m.requestExpanded(m.metadata.ID)
+}
+
+// estimatePending reports whether Cromwell's total is known to be short and
+// Pumbaa's is not there to say by how much: still being looked up, or not to
+// be had (no credentials, a type the price list does not carry).
+func (m Model) estimatePending() bool {
+	return len(m.costProblems) > 0 && m.listPriceTotal == 0
+}
+
+// renderCostSection is the cost of the selected attempt in the details panel:
+// Cromwell's rate and, where it says something else, the list price next to
+// it. A VM with a GPU, or of a family Cromwell does not price, used to show no
+// cost here at all.
+func (m Model) renderCostSection(call *workflow.Call) string {
+	price := m.prices.Attempt(*call)
+	differs := price.Quoted && price.Quote.Basis != workflow.QuoteCromwell
+	if call.VMCostPerHour <= 0 && !price.NoCromwellRate && !differs {
+		return "" // nothing ran on a VM anyone priced: a cache hit, a local backend
+	}
+
+	var sb strings.Builder
+	sb.WriteString("\n")
+	sb.WriteString(titleStyle.Render("Cost") + "\n")
+
+	switch {
+	case call.VMCostPerHour > 0 && differs:
+		sb.WriteString(labelStyle.Render("VM Cost/Hour: ") + valueStyle.Render(fmt.Sprintf("$%.4f", call.VMCostPerHour)) +
+			mutedStyle.Render(" (Cromwell, no GPU)") + "\n")
+	case call.VMCostPerHour > 0:
+		sb.WriteString(labelStyle.Render("VM Cost/Hour: ") + valueStyle.Render(fmt.Sprintf("$%.4f", call.VMCostPerHour)) + "\n")
+	default:
+		sb.WriteString(labelStyle.Render("Cromwell: ") + mutedStyle.Render("no rate for this VM") + "\n")
+	}
+
+	switch {
+	case differs:
+		sb.WriteString(labelStyle.Render("Pumbaa: ") + valueStyle.Render(fmt.Sprintf("≈$%.4f/h", price.Quote.PerHour)) +
+			mutedStyle.Render(" at list prices") + "\n")
+		if price.Quote.GPUPerHour > 0 {
+			sb.WriteString(mutedStyle.Render(fmt.Sprintf("  of which GPU: $%.4f/h", price.Quote.GPUPerHour)) + "\n")
+		}
+	case price.Quoted:
+		// Cromwell's rate is the whole of it: nothing to add.
+	case m.pricesInFlight > 0 || m.expanded.isLoading(m.metadata.ID):
+		sb.WriteString(labelStyle.Render("Pumbaa: ") + mutedStyle.Render("looking up list prices...") + "\n")
+	case price.NoCromwellRate || call.GPUType != "":
+		sb.WriteString(labelStyle.Render("Pumbaa: ") + mutedStyle.Render("no list price ($ says why)") + "\n")
+	}
+
+	if price.Hours > 0 {
+		over := mutedStyle.Render(" over " + formatDurationCompact(time.Duration(price.Hours*float64(time.Hour))))
+		switch {
+		case price.Cromwell > 0 && differs:
+			sb.WriteString(labelStyle.Render("This attempt: ") + valueStyle.Render(attemptDollars(price.Cromwell)) +
+				mutedStyle.Render(" by Cromwell · ") + valueStyle.Render("≈"+attemptDollars(price.List)) + mutedStyle.Render(" with the GPU") + over + "\n")
+		case differs:
+			sb.WriteString(labelStyle.Render("This attempt: ") + valueStyle.Render("≈"+attemptDollars(price.List)) + over + "\n")
+		case price.Cromwell > 0:
+			sb.WriteString(labelStyle.Render("This attempt: ") + valueStyle.Render(attemptDollars(price.Cromwell)) + over + "\n")
+		}
+	}
+	return sb.String()
+}
+
+// attemptDollars formats what one attempt cost. Most attempts cost a fraction
+// of a cent, which two decimals would print as $0.00.
+func attemptDollars(usd float64) string {
+	if usd < 0.01 {
+		return fmt.Sprintf("$%.4f", usd)
+	}
+	return fmt.Sprintf("$%.2f", usd)
 }

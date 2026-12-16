@@ -87,7 +87,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.activeModal == ModalCost {
 			m.costViewport.SetContent(m.buildCostContent())
 		}
-		return m, nil
+		return m, m.priceWhatCromwellCouldNot()
 
 	case pricesLoadedMsg:
 		return m.handlePricesLoaded(msg)
@@ -198,6 +198,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshDependencies() // before the details re-render below
 			m.updateSearchFilter()
 			m.keepSelection(selected)
+			// Its tasks may have run on machines nothing loaded so far did;
+			// nothing is asked when their prices are already here.
+			cmds = append(cmds, m.requestPrices(msg.metadata))
 		}
 		cmds = append(cmds, m.resumeJump(msg.workflowID))
 		if m.failureExpandActive {
