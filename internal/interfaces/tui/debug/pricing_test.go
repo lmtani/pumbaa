@@ -88,7 +88,7 @@ func TestCostModalShowsTheListPriceNextToCromwells(t *testing.T) {
 
 	m = settle(m, m.priceCmd(m.metadata))
 	after := m.buildCostContent()
-	for _, want := range []string{"Pumbaa estimate:", "≈$1.70", "at list prices of 2026-12-16", "GPUs included ($1.12)", "Cromwell", "2.0h"} {
+	for _, want := range []string{"Pumbaa estimate:", "≈$1.70", "at list prices of 2026-12-16", "1 attempt Cromwell could not price, the whole machine at list price (GPUs $1.12 of it)", "Cromwell", "2.0h"} {
 		if !strings.Contains(after, want) {
 			t.Errorf("after the prices arrive, missing %q:\n%s", want, after)
 		}
@@ -499,5 +499,51 @@ func TestAParkedScreenAsksForCromwellsTotalAgain(t *testing.T) {
 
 	if header := m.renderHeader(); !strings.Contains(header, "$—") || !strings.Contains(header, "≈$2.2000") {
 		t.Errorf("back on top the header should have Cromwell's answer and the estimate:\n%s", header)
+	}
+}
+
+// The estimate is Cromwell's own figure wherever Cromwell priced the VM, not
+// a second calculation that happens to agree: the modal says so, splits the
+// total by where each dollar came from, and marks the rows it copied.
+func TestCostModalSaysWhatTheEstimateIsMadeOf(t *testing.T) {
+	n1GPU := pricedCall("Mix.Train")
+	n1GPU.GPUType, n1GPU.GPUCount, n1GPU.Zones = "nvidia-tesla-t4", 1, "us-east1-b"
+	wf := &WorkflowMetadata{ID: "mix", Name: "Mix", Status: workflow.StatusSucceeded, Start: at(0), End: at(120),
+		Calls: map[string][]workflow.Call{
+			"Mix.Align":    {pricedCall("Mix.Align")}, // Cromwell's $0.50, taken as it is
+			"Mix.Train":    {n1GPU},                   // Cromwell's $0.50 + 2h × $0.56 GPU
+			"Mix.Variants": {gpuCall("Mix.Variants")}, // no rate: 2h × $0.85 at list price
+		}}
+	m := pricingModel(t, wf, &fakeFetcher{}, &countingPricer{})
+	m = settle(m, m.priceCmd(m.metadata))
+	m = pressKey(t, m, "$")
+
+	content := m.buildCostContent()
+	for _, want := range []string{
+		"≈$3.82  at list prices of 2026-12-16",
+		"$   1.00  Cromwell's own rates where it priced the VM, taken as they are",
+		"+ $   1.70  1 attempt Cromwell could not price, the whole machine at list price (GPUs $1.12 of it)",
+		"+ $   1.12  GPUs Cromwell leaves out of the VMs it priced",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("missing %q:\n%s", want, content)
+		}
+	}
+	rows := map[string]string{}
+	for _, line := range strings.Split(content, "\n") {
+		for _, task := range []string{"Align", "Train", "Variants"} {
+			if strings.Contains(line, " "+task+" ") && strings.Contains(line, "[") {
+				rows[task] = line
+			}
+		}
+	}
+	if !strings.Contains(rows["Align"], "$   0.50      same") {
+		t.Errorf("Align is Cromwell's figure and should say so: %q", rows["Align"])
+	}
+	if !strings.Contains(rows["Train"], "$   0.50  ≈$  1.62") || strings.Contains(rows["Train"], "same") {
+		t.Errorf("Train adds the GPU: %q", rows["Train"])
+	}
+	if !strings.Contains(rows["Variants"], "—  ≈$  1.70") {
+		t.Errorf("Variants is priced by pumbaa alone: %q", rows["Variants"])
 	}
 }

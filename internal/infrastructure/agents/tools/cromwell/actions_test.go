@@ -195,6 +195,10 @@ func TestCostHandlerReportsTheListPriceWhereCromwellIsShort(t *testing.T) {
 	if data["gpu_total_usd"] != 1.12 || data["list_prices_as_of"] != "2026-12-16" {
 		t.Errorf("gpu_total_usd = %v, list_prices_as_of = %v", data["gpu_total_usd"], data["list_prices_as_of"])
 	}
+	parts, _ := data["list_price_parts"].(map[string]any)
+	if parts["cromwell_rates_usd"] != 1.0 || parts["machines_cromwell_could_not_price_usd"] != 1.7 || parts["machines_cromwell_could_not_price_attempts"] != 1 {
+		t.Errorf("list_price_parts = %v, want Cromwell's $1.00 as it is and $1.70 for the machine it could not price", parts)
+	}
 	if gaps, ok := data["list_price_gaps"].([]map[string]string); !ok || len(gaps) != 1 {
 		t.Errorf("list_price_gaps = %v, want the accelerator the pricer missed", data["list_price_gaps"])
 	}

@@ -398,3 +398,29 @@ func TestListPriceIncomplete(t *testing.T) {
 		t.Error("without a list there is no list-price total to call incomplete")
 	}
 }
+
+// The list-price total splits by where each dollar came from, and the parts
+// add up to it: Cromwell's rates taken as they are, the GPUs it leaves out,
+// and the machines it could not price.
+func TestListPartsAddUpToTheListTotal(t *testing.T) {
+	g2 := g2Call(2)
+	n1 := n1Call("WF.Align", 2, 0.25)
+	n1GPU := n1Call("WF.Train", 2, 0.25)
+	n1GPU.GPUType, n1GPU.GPUCount = "nvidia-tesla-t4", 1
+	list := NewPriceList()
+	list.SetMachine(g2.machineSpec(), MachineRate{PerHour: 0.85, GPUPerHour: 0.56, BuiltInGPUs: 1})
+	list.SetGPU(n1GPU.gpuSpec(), 0.35)
+
+	b := (&Workflow{Calls: map[string][]Call{"WF.Variants": {g2}, "WF.Align": {n1}, "WF.Train": {n1GPU}}}).CalculateCostBreakdownWith(list)
+
+	p := b.ListParts
+	if !approx(p.Cromwell, 1.00) || !approx(p.AddedGPU, 0.70) || !approx(p.Catalog, 1.70) || !approx(p.CatalogGPU, 1.12) || p.CatalogAttempts != 1 {
+		t.Errorf("parts = %+v, want Cromwell 1.00, added GPU 0.70, catalog 1.70 (GPU 1.12) in 1 attempt", p)
+	}
+	if !approx(p.Cromwell+p.AddedGPU+p.Catalog, b.ListTotal) {
+		t.Errorf("parts add up to %.4f, list total is %.4f", p.Cromwell+p.AddedGPU+p.Catalog, b.ListTotal)
+	}
+	if !approx(p.Cromwell, b.ActualTotal) {
+		t.Errorf("Cromwell's part %.4f should be its own dollars, %.4f", p.Cromwell, b.ActualTotal)
+	}
+}

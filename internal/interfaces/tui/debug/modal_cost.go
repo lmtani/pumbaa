@@ -2,6 +2,7 @@ package debug
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/viewport"
@@ -103,6 +104,10 @@ func (m Model) buildCostContent() string {
 		sb.WriteString(costBadgeStyle.Render(fmt.Sprintf("≈$%.2f", breakdown.ListTotal)))
 		sb.WriteString(mutedStyle.Render(" " + listPriceNote(breakdown)))
 		sb.WriteString("\n")
+		for _, line := range listPartLines(breakdown.ListParts) {
+			sb.WriteString(mutedStyle.Render(common.Truncate(line, max(m.costViewport.Width, 40))))
+			sb.WriteString("\n")
+		}
 	}
 	for _, gap := range breakdown.PricingGaps {
 		sb.WriteString(infoNoteStyle.Render(common.Truncate(
@@ -211,18 +216,23 @@ func (m Model) formatCostRow(t workflow.TaskCost, maxNameLen int, scale costScal
 		if t.ActualCost > 0 {
 			cromwell = fmt.Sprintf("$%7.2f", t.ActualCost)
 		}
-		list := fmt.Sprintf("≈$%6.2f", t.ListCost)
-		if t.ListCost == 0 {
-			list = fmt.Sprintf("~%5.1frh", t.EstimatedCost)
+		list := valueStyle.Render(fmt.Sprintf("≈$%6.2f", t.ListCost))
+		switch {
+		case t.ListCost == 0:
+			list = valueStyle.Render(fmt.Sprintf("~%5.1frh", t.EstimatedCost))
 			value, maxValue = t.EstimatedCost, scale.maxEstimated
+		case listCopiesCromwell(t):
+			// Pumbaa took Cromwell's own rate: the same dollars, not a
+			// second calculation that happens to agree.
+			list = mutedStyle.Render("    same")
 		}
-		cost = cromwell + "  " + list
+		cost = valueStyle.Render(cromwell) + "  " + list
 	case t.ActualCost > 0 && t.EstimatedCost > 0:
-		cost = fmt.Sprintf("$%6.2f~", t.ActualCost)
+		cost = valueStyle.Render(fmt.Sprintf("$%6.2f~", t.ActualCost))
 	case t.ActualCost > 0:
-		cost = fmt.Sprintf("$%6.2f ", t.ActualCost)
+		cost = valueStyle.Render(fmt.Sprintf("$%6.2f ", t.ActualCost))
 	default:
-		cost = fmt.Sprintf("~%5.1frh", t.EstimatedCost)
+		cost = valueStyle.Render(fmt.Sprintf("~%5.1frh", t.EstimatedCost))
 		value, maxValue = t.EstimatedCost, scale.maxEstimated
 	}
 	pct := fmt.Sprintf("%5.1f%%", t.Percent)
@@ -262,7 +272,7 @@ func (m Model) formatCostRow(t workflow.TaskCost, maxNameLen int, scale costScal
 
 	return fmt.Sprintf("%s%s  %s %s  %s  %s",
 		marker, name,
-		valueStyle.Render(cost), mutedStyle.Render(pct),
+		cost, mutedStyle.Render(pct),
 		bar, meta)
 }
 
@@ -276,17 +286,51 @@ func costProblemsLine(problems []string, width int) string {
 	return common.Truncate(line, max(width, 40))
 }
 
-// listPriceNote says what the list-price total is made of and how old its
-// prices are.
+// listPriceNote says how old the list prices are.
 func listPriceNote(b *workflow.CostBreakdown) string {
 	note := "at list prices"
 	if !b.PricesAsOf.IsZero() {
 		note += " of " + b.PricesAsOf.Local().Format("2006-01-02")
 	}
-	if b.GPUTotal > 0 {
-		note += fmt.Sprintf(", GPUs included ($%.2f) — Cromwell prices cores and memory only", b.GPUTotal)
-	}
 	return note
+}
+
+// listPartLines says what the estimate is made of, one line per source:
+// Cromwell's own figure where it priced the VM, which pumbaa takes as it is,
+// and what pumbaa priced itself. Without it the estimate reads as a second
+// calculation of every task, which it is not.
+func listPartLines(p workflow.ListParts) []string {
+	var lines []string
+	sign := "  "
+	if p.Cromwell >= 0.005 {
+		lines = append(lines, fmt.Sprintf("    $%7.2f  Cromwell's own rates where it priced the VM, taken as they are (\"same\" below)", p.Cromwell))
+		sign = "+ "
+	}
+	if p.Catalog >= 0.005 {
+		line := fmt.Sprintf("  %s$%7.2f  %s Cromwell could not price, the whole machine at list price", sign, p.Catalog, plural(p.CatalogAttempts, "attempt"))
+		if p.CatalogGPU >= 0.005 {
+			line += fmt.Sprintf(" (GPUs $%.2f of it)", p.CatalogGPU)
+		}
+		lines = append(lines, line)
+		sign = "+ "
+	}
+	if p.AddedGPU >= 0.005 {
+		lines = append(lines, fmt.Sprintf("  %s$%7.2f  GPUs Cromwell leaves out of the VMs it priced (it prices cores and memory only)", sign, p.AddedGPU))
+	}
+	return lines
+}
+
+// listCopiesCromwell reports whether a task's list price is Cromwell's own
+// figure: every attempt priced at Cromwell's rate, nothing added.
+func listCopiesCromwell(t workflow.TaskCost) bool {
+	return t.ActualCost > 0 && math.Abs(t.ListCost-t.ActualCost) < 0.005
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
 }
 
 // costOptimizationHint points at the biggest on-demand task, the usual

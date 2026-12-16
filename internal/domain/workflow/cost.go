@@ -49,6 +49,9 @@ type CostBreakdown struct {
 	// more of them: shown next to it, never added to it.
 	ListTotal float64
 	GPUTotal  float64
+	// ListParts says what ListTotal is made of: how much of it is Cromwell's
+	// own figure and how much pumbaa priced itself.
+	ListParts ListParts
 	// PricesAsOf is when the list prices were read from the provider; zero
 	// when none was needed. PricingGaps is what could not be priced.
 	PricesAsOf  time.Time
@@ -62,6 +65,21 @@ type CostBreakdown struct {
 	// SubworkflowsPending is the number of subworkflow calls whose metadata
 	// was not loaded, so their tasks are absent from this breakdown.
 	SubworkflowsPending int
+}
+
+// ListParts splits the list-price total by where each dollar came from.
+// Cromwell + AddedGPU + Catalog is ListTotal.
+type ListParts struct {
+	// Cromwell is Cromwell's own rates, taken as they are wherever it priced
+	// the VM: the same dollars as ActualTotal, not a second calculation.
+	Cromwell float64
+	// AddedGPU is the accelerators Cromwell leaves out of the VMs it priced.
+	AddedGPU float64
+	// Catalog is the machines Cromwell could not price, at list price, and
+	// CatalogGPU the accelerator part of it.
+	Catalog         float64
+	CatalogGPU      float64
+	CatalogAttempts int
 }
 
 // ServerCost is the workflow's total as the server itself tells it, and what
@@ -117,6 +135,7 @@ func (w *Workflow) CalculateCostBreakdownWith(prices *PriceList) *CostBreakdown 
 	aggregations := make(map[string]*agg)
 	var order []string
 	pending, unpriced := 0, 0
+	var parts ListParts
 	// A single anchor for the whole traversal: running attempts accrue their
 	// cost up to this instant.
 	now := time.Now()
@@ -150,6 +169,7 @@ func (w *Workflow) CalculateCostBreakdownWith(prices *PriceList) *CostBreakdown 
 				if cost.unpriced {
 					unpriced++
 				}
+				parts.add(cost)
 				a.actual += cost.actual
 				a.estimated += cost.estimated
 				a.list += cost.list
@@ -169,6 +189,7 @@ func (w *Workflow) CalculateCostBreakdownWith(prices *PriceList) *CostBreakdown 
 		SubworkflowsPending: pending,
 		PricingGaps:         prices.Gaps(),
 		UnpricedAttempts:    unpriced,
+		ListParts:           parts,
 	}
 	if prices != nil {
 		breakdown.PricesAsOf = prices.AsOf
@@ -237,6 +258,23 @@ type attemptCost struct {
 	hours     float64 // billable VM time
 	// unpriced: Cromwell had no rate for the VM and the list has none either
 	unpriced bool
+	// basis is where the list price came from; zero when there is none.
+	basis QuoteBasis
+}
+
+// add counts one attempt's list price in the part it came from.
+func (p *ListParts) add(cost attemptCost) {
+	switch cost.basis {
+	case QuoteCromwell:
+		p.Cromwell += cost.list
+	case QuoteCromwellPlusGPU:
+		p.Cromwell += cost.list - cost.gpu
+		p.AddedGPU += cost.gpu
+	case QuoteCatalog:
+		p.Catalog += cost.list
+		p.CatalogGPU += cost.gpu
+		p.CatalogAttempts++
+	}
 }
 
 // priceAttempt tells one attempt's cost: Cromwell's dollars and the list
@@ -252,6 +290,7 @@ func priceAttempt(call Call, prices *PriceList, now time.Time) attemptCost {
 	if quoted && hours > 0 {
 		cost.list = quote.PerHour * hours
 		cost.gpu = quote.GPUPerHour * hours
+		cost.basis = quote.Basis
 	}
 	cost.unpriced = call.VMCostPerHour < 0 && !quoted && !call.CacheHit
 	if cost.actual == 0 && cost.list == 0 {
