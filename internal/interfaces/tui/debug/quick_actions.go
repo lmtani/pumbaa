@@ -86,42 +86,47 @@ func (m Model) workflowMetaFor(node *TreeNode) *WorkflowMetadata {
 // Workflow/subworkflow quick actions
 
 func (m Model) openWorkflowInputs(node *TreeNode) (tea.Model, tea.Cmd) {
-	title, values, raw := m.workflowInputs(node)
-	if len(values) == 0 && raw == "" {
+	content := m.workflowInputs(node)
+	if content.empty() {
 		m.setStatusMessage("No inputs available")
 		return m, getClearStatusCmd()
 	}
 	m.activeModal = ModalInputs
-	m.workflowModalTitle = title
-	m.inputsModalViewport = viewport.New(m.width-10, m.height-8)
-	m.inputsModalViewport.SetContent(m.formatValuesForModal(values, raw))
+	m.inputsModalViewport = m.openWorkflowModal(content)
 	return m, nil
 }
 
 func (m Model) openWorkflowOutputs(node *TreeNode) (tea.Model, tea.Cmd) {
-	title, values := m.workflowOutputs(node)
-	if len(values) == 0 {
+	content := m.workflowOutputs(node)
+	if content.empty() {
 		m.setStatusMessage("No outputs available")
 		return m, getClearStatusCmd()
 	}
 	m.activeModal = ModalOutputs
-	m.workflowModalTitle = title
-	m.outputsModalViewport = viewport.New(m.width-10, m.height-8)
-	m.outputsModalViewport.SetContent(m.formatValuesForModal(values, ""))
+	m.outputsModalViewport = m.openWorkflowModal(content)
 	return m, nil
 }
 
 func (m Model) openWorkflowOptions(node *TreeNode) (tea.Model, tea.Cmd) {
-	title, values, raw := m.workflowOptions(node)
-	if len(values) == 0 && raw == "" {
+	content := m.workflowOptions(node)
+	if content.empty() {
 		m.setStatusMessage("No options available")
 		return m, getClearStatusCmd()
 	}
 	m.activeModal = ModalOptions
-	m.workflowModalTitle = title
-	m.optionsModalViewport = viewport.New(m.width-10, m.height-8)
-	m.optionsModalViewport.SetContent(m.formatValuesForModal(values, raw))
+	m.optionsModalViewport = m.openWorkflowModal(content)
 	return m, nil
+}
+
+// openWorkflowModal keeps what the modal about to open describes and what y
+// copies from it, and returns its viewport, filled.
+func (m *Model) openWorkflowModal(content workflowModalContent) viewport.Model {
+	m.workflowModalTitle = content.title
+	m.workflowModalCopy = content.copyText
+	m.workflowModalCopyAs = content.copyLabel
+	vp := viewport.New(m.width-10, m.height-8)
+	vp.SetContent(m.formatValuesForModal(content.values, content.raw))
+	return vp
 }
 
 func (m Model) openWorkflowLogModal(node *TreeNode) (tea.Model, tea.Cmd) {

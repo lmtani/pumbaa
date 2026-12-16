@@ -174,12 +174,7 @@ func (m Model) renderGlobalTimelineModal() string {
 		renderModalViewportContent(m.timelineViewport.View(), m.timelineViewport.Width, false, ""),
 	)
 	footer := m.modalFooterWithHints("↑↓ scroll", "PgUp/PgDn page", "s sort", "c critical path", "esc close")
-	if m.statusMessage != "" && lipgloss.Width(footer) > width {
-		// No room for both: the message is the news, the keys are not.
-		footer = temporaryStatusStyle.Render(m.statusMessage)
-	}
-	footer = truncateLinesToWidth(footer, width)
-	return m.renderStandardModal(title, content, footer)
+	return m.renderStandardModal(title, content, m.fitModalFooter(footer, width))
 }
 
 func (m Model) handleGlobalTimelineModalKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {

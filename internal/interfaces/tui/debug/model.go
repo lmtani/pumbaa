@@ -128,6 +128,8 @@ type Model struct {
 	outputsModalViewport viewport.Model
 	optionsModalViewport viewport.Model
 	workflowModalTitle   string // what the open inputs/outputs/options modal describes
+	workflowModalCopy    string // what y copies from it: what it was opened with, so what is on the screen
+	workflowModalCopyAs  string // how the status bar names what was copied
 	helpViewport         viewport.Model
 
 	// Call-level modal state

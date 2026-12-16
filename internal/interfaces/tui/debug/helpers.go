@@ -233,34 +233,6 @@ func copyToClipboard(text, ctx string) tea.Cmd {
 	return common.CopyToClipboard(text, ctx)
 }
 
-// getRawInputsJSON returns the workflow inputs as raw JSON string
-func (m Model) getRawInputsJSON() string {
-	if m.metadata.SubmittedInputs == "" {
-		return "{}"
-	}
-	return m.metadata.SubmittedInputs
-}
-
-// getRawOutputsJSON returns the workflow outputs as raw JSON string
-func (m Model) getRawOutputsJSON() string {
-	if len(m.metadata.Outputs) == 0 {
-		return "{}"
-	}
-	data, err := json.MarshalIndent(m.metadata.Outputs, "", "  ")
-	if err != nil {
-		return "{}"
-	}
-	return string(data)
-}
-
-// getRawOptionsJSON returns the workflow options as raw JSON string
-func (m Model) getRawOptionsJSON() string {
-	if m.metadata.SubmittedOptions == "" {
-		return "{}"
-	}
-	return m.metadata.SubmittedOptions
-}
-
 // getRawCallInputsJSON returns the call inputs as raw JSON string
 func (m Model) getRawCallInputsJSON(node *TreeNode) string {
 	if node.CallData == nil || len(node.CallData.Inputs) == 0 {
