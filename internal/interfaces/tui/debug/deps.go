@@ -314,8 +314,16 @@ func (m Model) renderDependencySection(node *TreeNode) string {
 			line := " " + depMarkStyle.Render("↑") + " " + valueStyle.Render(common.PadRight(relativeLabel(k, scope), labelW)) +
 				"  " + mutedStyle.Render("ended "+m.deps.EndOf(up).Format("15:04:05"))
 			if i == 0 {
+				// The wait is what this line is there to say and it comes
+				// last, where a panel too narrow for the line cuts it: there
+				// it goes on a line of its own, under the task.
 				_, wait, _ := m.deps.Gating(key)
-				line += "  " + labelStyle.Render("← last to end · ") + mutedStyle.Render("started ") + formatWait(wait) + mutedStyle.Render(" after")
+				note := labelStyle.Render("last to end · ") + mutedStyle.Render("started ") + formatWait(wait) + mutedStyle.Render(" after")
+				if lipgloss.Width(line)+lipgloss.Width("  ← "+note) <= m.detailViewport.Width {
+					line += "  " + labelStyle.Render("← ") + note
+				} else {
+					line += "\n   " + labelStyle.Render("└ ") + note
+				}
 			}
 			sb.WriteString(line + "\n")
 		}
@@ -431,6 +439,9 @@ type depJump struct {
 	// is still not in the tree after its own answer will not get there by
 	// asking again.
 	tried []string
+	// status is the "Loading..." the jump left in the status bar, taken back
+	// when the jump is dropped.
+	status string
 }
 
 // jumpUpstream moves the cursor along the dependency graph: from an execution
@@ -510,8 +521,9 @@ func (m *Model) followJump(j depJump) tea.Cmd {
 	}
 	j.waiting = node.SubWorkflowID
 	j.tried = append(slices.Clone(j.tried), node.SubWorkflowID)
+	j.status = "Loading " + node.Name + "..."
 	m.depJump = &j
-	m.setStatusMessage("Loading " + node.Name + "...")
+	m.setStatusMessage(j.status)
 	// nil when that fetch is already on its way: the jump waits for its answer.
 	return m.loadSubWorkflow(node)
 }
@@ -523,10 +535,34 @@ func (m *Model) resumeJump(workflowID string) tea.Cmd {
 	if j == nil || workflowID == "" || j.waiting != workflowID {
 		return nil
 	}
+	if m.dropAbandonedJump() {
+		return nil
+	}
 	m.statusMessage = "" // the "Loading..." of the jump being resumed
 	next := *j
 	next.waiting = ""
 	return m.followJump(next)
+}
+
+// dropAbandonedJump ends the pending jump once the user has moved on. The jump
+// left the cursor on the subworkflow it is loading and lands when that
+// arrives: with the cursor somewhere else by then, or a modal open over the
+// tree, landing would take the selection from under the user — and from under
+// the modal, which reads the selected task. The subworkflow still loads. It
+// reports whether there was a jump to drop.
+func (m *Model) dropAbandonedJump() bool {
+	j := m.depJump
+	if j == nil {
+		return false
+	}
+	if node := m.selectedNode(); m.activeModal == ModalNone && node != nil && node.SubWorkflowID == j.waiting {
+		return false
+	}
+	if m.statusMessage == j.status {
+		m.statusMessage = ""
+	}
+	m.depJump = nil
+	return true
 }
 
 // cancelJump drops the pending jump when the fetch it was waiting for failed.

@@ -1,6 +1,8 @@
 package debug
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -82,5 +84,70 @@ func TestWorkflowModalsOnTheRoot(t *testing.T) {
 	m.metadata.SubmittedOptions = ""
 	if view, status := openOn(t, m, "Main", "3"); view != "" || status != "No options available" {
 		t.Errorf("without options no modal opens, got status %q", status)
+	}
+}
+
+// modalOn presses a quick-action key with the named node selected and returns
+// the model with the modal open.
+func modalOn(t *testing.T, m Model, node, key string) Model {
+	t.Helper()
+	selectNamed(t, &m, node)
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+	m = updated.(Model)
+	if m.activeModal == ModalNone {
+		t.Fatalf("%s on %s opened no modal: %q", key, node, m.statusMessage)
+	}
+	return m
+}
+
+// y copied the root's submitted inputs and outputs whatever the modal listed:
+// on a subworkflow the clipboard got another workflow's values.
+func TestCopyOnAWorkflowModalCopiesWhatItShows(t *testing.T) {
+	for _, loaded := range []bool{false, true} {
+		m := workflowModalFixture(t, loaded)
+		call := treeNode(t, m, "Sub").CallData
+
+		for key, want := range map[string]struct {
+			values map[string]any
+			label  string
+		}{
+			"1": {call.Inputs, "subworkflow inputs"},
+			"2": {call.Outputs, "subworkflow outputs"},
+		} {
+			opened := modalOn(t, m, "Sub", key)
+			var copied map[string]any
+			if err := json.Unmarshal([]byte(opened.workflowModalCopy), &copied); err != nil {
+				t.Fatalf("loaded=%v key %s: y would not copy JSON: %v\n%s", loaded, key, err, opened.workflowModalCopy)
+			}
+			if !reflect.DeepEqual(copied, want.values) {
+				t.Errorf("loaded=%v key %s: y would copy %v, the modal lists %v", loaded, key, copied, want.values)
+			}
+			if opened.workflowModalCopyAs != want.label {
+				t.Errorf("loaded=%v key %s: copied as %q, want %q", loaded, key, opened.workflowModalCopyAs, want.label)
+			}
+		}
+
+		// Options are the root's on a subworkflow too, and so is the copy.
+		if got := modalOn(t, m, "Sub", "3").workflowModalCopy; got != m.metadata.SubmittedOptions {
+			t.Errorf("loaded=%v: y on Sub's options would copy %q, want the submitted file", loaded, got)
+		}
+	}
+}
+
+// On the root the submitted file is copied as it was sent, not re-encoded.
+func TestCopyOnTheRootsModalsCopiesTheSubmittedFiles(t *testing.T) {
+	m := workflowModalFixture(t, false)
+
+	inputs := modalOn(t, m, "Main", "1")
+	if inputs.workflowModalCopy != m.metadata.SubmittedInputs || inputs.workflowModalCopyAs != "workflow inputs" {
+		t.Errorf("y on the root's inputs would copy %q as %q", inputs.workflowModalCopy, inputs.workflowModalCopyAs)
+	}
+	outputs := modalOn(t, m, "Main", "2")
+	if !strings.Contains(outputs.workflowModalCopy, "gs://run/report") || outputs.workflowModalCopyAs != "workflow outputs" {
+		t.Errorf("y on the root's outputs would copy %q as %q", outputs.workflowModalCopy, outputs.workflowModalCopyAs)
+	}
+	options := modalOn(t, m, "Main", "3")
+	if options.workflowModalCopy != m.metadata.SubmittedOptions || options.workflowModalCopyAs != "workflow options" {
+		t.Errorf("y on the root's options would copy %q as %q", options.workflowModalCopy, options.workflowModalCopyAs)
 	}
 }
