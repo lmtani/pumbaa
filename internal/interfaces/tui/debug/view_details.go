@@ -138,6 +138,13 @@ func (m Model) renderBasicDetailsBody(node *TreeNode) string {
 			sb.WriteString(sectionSeparator(35) + "\n")
 		}
 
+		// What it read from and what read from it; for a loaded subworkflow,
+		// the chain that set when it ended
+		if section := m.renderDependencySection(node) + m.renderCriticalPathSection(node); section != "" {
+			sb.WriteString(section)
+			sb.WriteString(sectionSeparator(35) + "\n")
+		}
+
 		// Resources - only show if has data
 		if cd.CPU != "" || cd.Memory != "" || cd.Disk != "" || cd.Preemptible != "" {
 			sb.WriteString("\n")
@@ -222,6 +229,8 @@ func (m Model) renderBasicDetailsBody(node *TreeNode) string {
 			sb.WriteString("\n")
 			sb.WriteString(m.renderFailures())
 		}
+
+		sb.WriteString(m.renderCriticalPathSection(node))
 
 		// Show preemption summary for workflow nodes
 		if node.Type == NodeTypeWorkflow || node.Type == NodeTypeSubWorkflow {

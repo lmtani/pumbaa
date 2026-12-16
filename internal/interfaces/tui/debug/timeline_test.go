@@ -70,7 +70,7 @@ func TestBuildTimelineDescendsIntoSubworkflows(t *testing.T) {
 		return nil
 	}
 
-	tl := buildTimeline(root, resolve, timelineByStart, at(60))
+	tl := buildTimeline(root, "", resolve, timelineByStart, at(60))
 
 	want := []string{"0:A", "0:Sub", "1:B", "1:Nested", "2:C"}
 	if got := rowNames(tl.rows); strings.Join(got, " ") != strings.Join(want, " ") {
@@ -97,7 +97,7 @@ func TestBuildTimelineCollapsesScatterAndRetries(t *testing.T) {
 		},
 	}}
 
-	tl := buildTimeline(root, nil, timelineByStart, at(30))
+	tl := buildTimeline(root, "", nil, timelineByStart, at(30))
 
 	if len(tl.rows) != 1 {
 		t.Fatalf("got %d rows, want the scatter collapsed into 1", len(tl.rows))
@@ -141,7 +141,7 @@ func TestBuildTimelineMergesScatteredSubworkflowShards(t *testing.T) {
 		},
 	}}
 
-	tl := buildTimeline(root, nil, timelineByStart, at(20))
+	tl := buildTimeline(root, "", nil, timelineByStart, at(20))
 
 	if got := rowNames(tl.rows); strings.Join(got, " ") != "0:Per 1:T" {
 		t.Fatalf("rows = %v, want the shards merged", got)
@@ -159,7 +159,7 @@ func TestBuildTimelineCountsUnloadedSubworkflows(t *testing.T) {
 		"Root.Sub": {subCall("Root.Sub", -1, "sub", nil, 0, 10)},
 	}}
 
-	tl := buildTimeline(root, func(workflow.Call) *WorkflowMetadata { return nil }, timelineByStart, at(20))
+	tl := buildTimeline(root, "", func(workflow.Call) *WorkflowMetadata { return nil }, timelineByStart, at(20))
 
 	if tl.pending != 1 || tl.rows[0].pending != 1 || len(tl.rows[0].children) != 0 {
 		t.Errorf("pending = %d (row %d), want the subworkflow counted as not loaded", tl.pending, tl.rows[0].pending)
@@ -177,7 +177,7 @@ func TestBuildTimelineAnchorsRunningCallsAtNow(t *testing.T) {
 		"Root.Queued":  {{Name: "Root.Queued", ShardIndex: -1, Attempt: 1, Status: "QueuedInCromwell"}},
 	}}
 
-	tl := buildTimeline(root, nil, timelineByStart, at(30))
+	tl := buildTimeline(root, "", nil, timelineByStart, at(30))
 
 	if got := rowNames(tl.rows); strings.Join(got, " ") != "0:Running" {
 		t.Fatalf("rows = %v, want only the started call", got)
@@ -197,8 +197,8 @@ func TestSortTimelineByDurationWithinEachLevel(t *testing.T) {
 		"Root.Sub":   {subCall("Root.Sub", -1, "sub", sub, 0, 31)},
 	}}
 
-	byStart := rowNames(buildTimeline(root, nil, timelineByStart, at(40)).rows)
-	byDuration := rowNames(buildTimeline(root, nil, timelineByDuration, at(40)).rows)
+	byStart := rowNames(buildTimeline(root, "", nil, timelineByStart, at(40)).rows)
+	byDuration := rowNames(buildTimeline(root, "", nil, timelineByDuration, at(40)).rows)
 
 	if want := "0:First 0:Sub 1:Short 1:Long"; strings.Join(byStart, " ") != want {
 		t.Errorf("by start = %v, want %s", byStart, want)
@@ -447,7 +447,7 @@ func TestBuildTimelineDoesNotStretchAFinishedRunToNow(t *testing.T) {
 				"Root.Stuck": {{Name: "Root.Stuck", ShardIndex: -1, Attempt: 1, Status: status, Start: at(10)}},
 			}}
 
-		tl := buildTimeline(root, nil, timelineByStart, aWeekLater)
+		tl := buildTimeline(root, "", nil, timelineByStart, aWeekLater)
 
 		if !tl.end.Equal(at(60)) {
 			t.Errorf("%s call without an end: axis ends %v, want the workflow's end %v", status, tl.end, at(60))
@@ -464,7 +464,7 @@ func TestBuildTimelineOnlyRunningCallsFollowNow(t *testing.T) {
 		"Root.Failed":  {{Name: "Root.Failed", ShardIndex: -1, Attempt: 1, Status: workflow.StatusFailed, Start: at(10)}},
 	}}
 
-	tl := buildTimeline(root, nil, timelineByStart, at(30))
+	tl := buildTimeline(root, "", nil, timelineByStart, at(30))
 
 	if running := findRow(tl.rows, "Running"); !running.end.Equal(at(30)) {
 		t.Errorf("running call ends %v, want now", running.end)
@@ -545,12 +545,14 @@ func TestTimelineIgnoresAnotherScreensAnswer(t *testing.T) {
 	}
 }
 
-// A watch refresh drops the fetched subworkflows. Sorting and resizing used
-// to redraw without asking for them again, leaving them "(not loaded)".
+// A watch refresh drops the fetched subworkflows. Sorting, toggling the
+// critical path and resizing used to redraw without asking for them again,
+// leaving them "(not loaded)".
 func TestTimelineFetchesAgainAfterAWatchRefresh(t *testing.T) {
 	redraws := map[string]tea.Msg{
-		"sort":   tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")},
-		"resize": tea.WindowSizeMsg{Width: 150, Height: 45},
+		"sort":          tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")},
+		"critical path": tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")},
+		"resize":        tea.WindowSizeMsg{Width: 150, Height: 45},
 	}
 	for name, msg := range redraws {
 		root, fetcher := timelineFixture()

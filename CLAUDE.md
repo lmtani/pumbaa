@@ -101,6 +101,7 @@ Running tasks at `time.Now()`:
   units — item 2 of IMPROVEMENTS.md).
 - `CalculateFailureSummary()` — root causes deduplicated by normalized
   signature; only the final attempt counts as failed.
+- `CalculateDependencies(lookup)` — which execution fed which, inferred from data flow (an input path equal to another call's output; no WDL needed). Keys are `workflow.ExecutionKey` paths; a loaded subworkflow is descended into, an unloaded one is a single opaque execution. `CriticalPath(scope)` follows the last-ended upstream back from the end. An execution with no end follows `RunClock` (shared with the timeline): it ends now only while running in a live workflow, else where the workflow did. The TUI maps keys to tree nodes in `debug/deps.go`.
 
 ## TUI (BubbleTea)
 

@@ -136,6 +136,19 @@ type Model struct {
 	timelineExpanded   map[string]*WorkflowMetadata
 	timelineLoading    string // workflow ID being fetched, "" when idle
 	timelineError      string
+	timelineKey        string // execution key of the workflow shown, "" for the root
+	timelineCritical   bool   // highlight the critical path (c)
+
+	// Task dependencies, inferred from the run's data flow (deps.go). Rebuilt
+	// whenever the loaded metadata changes: at start, when a subworkflow
+	// loads, when the timeline fetches the expanded metadata and on refresh.
+	deps     *workflow.DependencyGraph
+	depNodes map[string]*TreeNode // execution key → tree node
+	depJump  *depJump             // a u waiting for a subworkflow to load
+	depMarks *depMarkMemo         // the tree's marks, kept between frames
+	// subLoading holds the subworkflow runs being fetched into the tree, by
+	// run ID, so the same one is not fetched twice at once.
+	subLoading map[string]bool
 
 	// Resource analysis modal state
 	resourceReport *workflow.EfficiencyReport
@@ -245,7 +258,10 @@ func NewModelWithChat(wf *workflow.Workflow, fetcher ports.WorkflowMetadataFetch
 		loadingSpinner:     s,
 		chatDataSelections: DefaultChatDataSelection(),
 		canGoBack:          true, // Default to true, AppModel will set to false if started directly
+		depMarks:           &depMarkMemo{},
 	}
+
+	m.refreshDependencies()
 
 	// Add chat dependencies if provided
 	if chatDeps != nil {
