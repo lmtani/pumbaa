@@ -21,6 +21,7 @@ type DebugHandler struct {
 	batchLogsUC  *workflowapp.GetBatchLogsUseCase
 	historyUC    *workflowapp.RunHistoryUseCase
 	lineageUC    *workflowapp.CacheLineageUseCase
+	pricer       ports.VMPricer
 	chatDeps     ChatDepsProvider
 }
 
@@ -33,6 +34,7 @@ func NewDebugHandler(
 	bluc *workflowapp.GetBatchLogsUseCase,
 	huc *workflowapp.RunHistoryUseCase,
 	luc *workflowapp.CacheLineageUseCase,
+	pricer ports.VMPricer,
 	chatDeps ChatDepsProvider,
 ) *DebugHandler {
 	return &DebugHandler{
@@ -43,6 +45,7 @@ func NewDebugHandler(
 		batchLogsUC:  bluc,
 		historyUC:    huc,
 		lineageUC:    luc,
+		pricer:       pricer,
 		chatDeps:     chatDeps,
 	}
 }
@@ -162,6 +165,7 @@ func (h *DebugHandler) createDependencies() *tui.Dependencies {
 		BatchLogsUC:  h.batchLogsUC,
 		HistoryUC:    h.historyUC,
 		LineageUC:    h.lineageUC,
+		Pricer:       h.pricer,
 	}
 
 	// Initialize chat dependencies if LLM is configured; failures only

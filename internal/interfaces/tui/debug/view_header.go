@@ -44,8 +44,29 @@ func (m Model) renderHeader() string {
 		}
 		right += durationBadgeStyle.Render(formatDuration(duration))
 	}
-	if m.totalCost > 0 {
-		right += costBadgeStyle.Render(fmt.Sprintf("$%.4f", m.totalCost))
+	if m.totalCost > 0 || len(m.costProblems) > 0 {
+		// Cromwell answers a total of zero, not an error, when it could
+		// not price a VM: that is no total, and must not vanish either.
+		total := "$—"
+		if m.totalCost > 0 {
+			total = fmt.Sprintf("$%.4f", m.totalCost)
+		}
+		if m.estimatePending() {
+			// Cromwell said it could not price everything, and Pumbaa's
+			// reading is not here (yet) to stand next to it.
+			total += " ⚠"
+		}
+		right += costBadgeStyle.Render(total)
+	}
+	if m.listPriceTotal > 0 {
+		// Pumbaa's reading at list prices, shown when Cromwell's total is
+		// short of it (the cost modal says by what), and flagged when it
+		// leaves part of the run out too.
+		estimate := fmt.Sprintf("≈$%.4f", m.listPriceTotal)
+		if m.listPriceShort {
+			estimate += " ⚠"
+		}
+		right += costBadgeStyle.Render(estimate)
 	}
 	if m.watchActive {
 		right += watchBadgeStyle.Render(fmt.Sprintf("⟳ WATCH %ds", int(watchInterval.Seconds())))

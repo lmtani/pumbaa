@@ -230,9 +230,12 @@ func TestTimelineAxisTicksOnRoundTimesAndDatesMidnight(t *testing.T) {
 }
 
 // fakeFetcher serves expanded metadata by workflow ID and counts the fetches.
+// cost is what /cost answers, for any workflow.
 type fakeFetcher struct {
 	expanded map[string]*WorkflowMetadata
 	fetches  []string
+	cost     workflow.ServerCost
+	costErr  error
 }
 
 func (f *fakeFetcher) GetRawMetadataWithOptions(_ context.Context, id string, expand bool) ([]byte, error) {
@@ -249,8 +252,8 @@ func (f *fakeFetcher) ParseMetadata(data []byte) (*workflow.Workflow, error) {
 
 func (f *fakeFetcher) GetSubmittedInputs(context.Context, string) (string, error) { return "", nil }
 
-func (f *fakeFetcher) GetWorkflowCost(context.Context, string) (float64, string, error) {
-	return 0, "", nil
+func (f *fakeFetcher) GetWorkflowCost(context.Context, string) (workflow.ServerCost, error) {
+	return f.cost, f.costErr
 }
 
 // timelineFixture is a root whose only call is a subworkflow the tree has not

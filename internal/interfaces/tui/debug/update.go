@@ -44,8 +44,14 @@ type subWorkflowErrorMsg struct {
 
 type clearStatusMsg struct{}
 
+// costLoadedMsg carries Cromwell's own total for a workflow and what it could
+// not price. It names the workflow: async messages go to whichever debug screen is on
+// top, and another run's total and problems would set this one's header and
+// start fetching its subworkflows. A failed fetch keeps what was known.
 type costLoadedMsg struct {
-	totalCost float64
+	workflowID string
+	cost       workflowDomain.ServerCost
+	err        error
 }
 
 // runNoteLoadedMsg carries the local description of this run, empty when
@@ -82,8 +88,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case costLoadedMsg:
-		m.totalCost = msg.totalCost
-		return m, nil
+		if m.metadata == nil || msg.workflowID != m.metadata.ID || msg.err != nil {
+			return m, nil
+		}
+		m.totalCost = msg.cost.Total
+		m.costProblems = msg.cost.Problems
+		if m.activeModal == ModalCost {
+			m.costViewport.SetContent(m.buildCostContent())
+		}
+		return m, m.priceWhatCromwellCouldNot()
+
+	case pricesLoadedMsg:
+		return m.handlePricesLoaded(msg)
 
 	case runNoteLoadedMsg:
 		m.runNote = msg.description
@@ -117,7 +133,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatusMessage(watchStatusMessage(changes))
 			cmds = append(cmds, watchTick(m.metadata.ID))
 		}
-		cmds = append(cmds, getClearStatusCmd(), m.fetchTotalCost())
+		cmds = append(cmds, getClearStatusCmd(), m.fetchTotalCost(), m.requestPrices(m.metadata))
+		m.refreshListPrice()
 		return m, tea.Batch(cmds...)
 
 	case watchErrorMsg:
@@ -190,6 +207,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshDependencies() // before the details re-render below
 			m.updateSearchFilter()
 			m.keepSelection(selected)
+			// Its tasks may have run on machines nothing loaded so far did;
+			// nothing is asked when their prices are already here.
+			cmds = append(cmds, m.requestPrices(msg.metadata))
 		}
 		cmds = append(cmds, m.resumeJump(msg.workflowID))
 		if m.failureExpandActive {

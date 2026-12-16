@@ -85,6 +85,7 @@ func (m Model) handleExpandedLoaded(msg expandedLoadedMsg) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 	delete(c.loading, msg.workflowID)
+	var priceCmd tea.Cmd
 	if msg.err != nil {
 		if c.failed == nil {
 			c.failed = make(map[string]string)
@@ -98,15 +99,21 @@ func (m Model) handleExpandedLoaded(msg expandedLoadedMsg) (tea.Model, tea.Cmd) 
 		c.byID[msg.workflowID] = msg.metadata
 		m.refreshDependencies()
 		m.updateDetailsContent()
+		if m.metadata != nil && msg.workflowID == m.metadata.ID {
+			// The subworkflows may have run on machines the root did not.
+			priceCmd = m.requestPrices(msg.metadata)
+			m.refreshListPrice()
+		}
 	}
 
 	switch m.activeModal {
 	case ModalCost:
 		m.costViewport.SetContent(m.buildCostContent())
 	case ModalGlobalTimeline:
-		return m.showTimeline()
+		model, cmd := m.showTimeline()
+		return model, tea.Batch(cmd, priceCmd)
 	}
-	return m, nil
+	return m, priceCmd
 }
 
 // resetExpanded drops the expanded metadata: it described the previous

@@ -182,14 +182,10 @@ func (m Model) fetchTotalCost() tea.Cmd {
 		return nil
 	}
 
-	workflowID := m.metadata.ID
+	workflowID, fetcher := m.metadata.ID, m.fetcher
 	return func() tea.Msg {
-		cost, _, err := m.fetcher.GetWorkflowCost(context.Background(), workflowID)
-		if err != nil {
-			// Silently fail - just don't show cost
-			return costLoadedMsg{totalCost: 0}
-		}
-		return costLoadedMsg{totalCost: cost}
+		cost, err := fetcher.GetWorkflowCost(context.Background(), workflowID)
+		return costLoadedMsg{workflowID: workflowID, cost: cost, err: err}
 	}
 }
 

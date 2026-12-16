@@ -24,14 +24,16 @@ internal/
 │   ├── workflow/            # Use cases (Submit, Query, Compare, etc.)
 │   └── ports/               # ALL interfaces (hexagonal) — includes
 │                            #   ChatSessionStore, UpdateChecker, Telemetry,
-│                            #   WorkflowMetadataFetcher, ResourceReportRenderer
+│                            #   WorkflowMetadataFetcher, ResourceReportRenderer,
+│                            #   VMPricer
 ├── infrastructure/
 │   ├── cromwell/            # HTTP client + metadata mapper
 │   ├── agents/              # LLM adapters (gemini/vertex/ollama) + agent tools
 │   ├── recommendation/      # LLM-based resource recommendations
 │   ├── session/             # SQLite (~/.pumbaa/sessions.db)
 │   ├── history/             # SQLite (~/.pumbaa/history.db) — local run history
-│   ├── sqlitedb/            # How both SQLite stores are opened and migrated
+│   ├── pricing/             # SQLite (~/.pumbaa/pricing.db) — cloud list prices
+│   ├── sqlitedb/            # How the SQLite stores are opened and migrated
 │   ├── wdlindexer/          # WDL index backing the agent tools
 │   ├── storage/ cloudlogging/ metrics/ telemetry/ templates/ version/
 ├── interfaces/
@@ -70,7 +72,7 @@ The submitted files are kept verbatim with the record (`RunRecord.Files`, BLOBs 
 
 ## SQLite databases and migrations
 
-Two files on purpose, not one: `history.db` is irreplaceable and `sessions.db` disposable, and separate files keep a submit from waiting on a streaming chat's lock (and the history's `VACUUM` from rewriting the chat). Both open through `sqlitedb.Open`, which creates them owner-only (0700/0600, tightening existing ones), sets `busy_timeout` in the DSN (no WAL: it breaks on the network filesystems of HPC homes) and applies goose migrations before anything reads them.
+Separate files on purpose, not one: `history.db` is irreplaceable and `sessions.db` disposable, and separate files keep a submit from waiting on a streaming chat's lock (and the history's `VACUUM` from rewriting the chat). `pricing.db` is a third for the same reasons: a cache that can be deleted, read while a chat streams. All open through `sqlitedb.Open`, which creates them owner-only (0700/0600, tightening existing ones), sets `busy_timeout` in the DSN (no WAL: it breaks on the network filesystems of HPC homes) and applies goose migrations before anything reads them.
 
 Each store owns its schema in `<store>/migrations/NNNNN_name.sql` (embedded, `-- +goose Up` only, no Down) plus Go steps registered in `<store>/schema.go` for what SQL cannot express (history v3 scrubs credentials; sessions v2 adds columns after checking `pragma_table_info`). To change a schema, add the next number; **never edit a released step**. Each step runs in one transaction with its version row. `history` sets `LegacyVersion = 3`: databases its pre-goose runner migrated (`PRAGMA user_version`) are adopted rather than replayed, and `user_version` is kept in step so an older binary does not replay its steps either. A new migration needs a test that opens a database as the previous version left it.
 
@@ -96,12 +98,20 @@ Running tasks at `time.Now()`:
 - `CalculateCostBreakdown()` — per-task cost; **real dollars
   (`ActualCost`) and the resource-hours estimate (`EstimatedCost`) are
   separate units, never sum them**. Shards are scoped per subworkflow
-  instance.
+  instance. `CalculateCostBreakdownWith(prices)` adds the list price
+  (`ListCost`, below) — dollars too, but a second reading of the same VMs:
+  shown next to `ActualCost`, never added to it.
 - `CalculatePreemptionSummary()` — preemption efficiency (still blends
   units — item 2 of IMPROVEMENTS.md).
 - `CalculateFailureSummary()` — root causes deduplicated by normalized
   signature; only the final attempt counts as failed.
 - `CalculateDependencies(lookup)` — which execution fed which, inferred from data flow (an input path equal to another call's output; no WDL needed). Keys are `workflow.ExecutionKey` paths; a loaded subworkflow is descended into, an unloaded one is a single opaque execution. `CriticalPath(scope)` follows the last-ended upstream back from the end. An execution with no end follows `RunClock` (shared with the timeline): it ends now only while running in a live workflow, else where the workflow did. The TUI maps keys to tree nodes in `debug/deps.go`.
+
+## List prices (pumbaa's cost estimate)
+
+Cromwell's `vmCostPerHour` covers cores and memory only, for N1/N2/N2D only: a GPU is silently left out, and any other family is reported as `-1` (and `/cost` then answers a total of 0 plus `errors`, kept as `workflow.ServerCost.Problems`). `domain/workflow/pricing.go` is the **hybrid** second reading: `PriceList.Quote` takes Cromwell's rate where it is complete (unchecked, by the user's choice: pumbaa prices only GPUs and the machines Cromwell could not price — Cromwell prices N1 custom machines at predefined rates, ~5% low, and that is carried over), adds the accelerators it leaves out, and prices the whole machine only when Cromwell had no rate — and only when the task names a `predefinedMachineType` (the custom type Cromwell sizes itself is not recorded, so it is not guessed). The domain stays IO-free: `Workflow.PricingNeeds()` says what to look up, `ports.VMPricer` answers with a `PriceList`, and a nil list means "never asked", which leaves every screen as it was.
+
+`infrastructure/pricing` answers from Google Cloud with ADC: a machine's shape from Compute Engine (`machineTypes.get`, kept for good) and the rates from the Cloud Billing catalog, which can only be listed whole (~34k SKUs, kept 30 days; a failed refresh falls back to the stale list). Three rules that matter when touching it: **a machine is priced from its type's shape, never from the task's `cpu`/`memory`**; **SKUs are matched by description** (`catalog.go`), so two that read as the same key at different prices are dropped rather than picked from (M1/M2); and **pricing never fails a screen** — what cannot be priced is a `PricingGap` with its reason, shown next to what could. A workflow Cromwell priced whole has empty needs: no request, no database. In the debug screen the needs are asked for what is loaded (the root at start, a subworkflow when it enters the tree, the expanded metadata when it arrives); since the unpriced calls are usually inside an unloaded subworkflow, **`ServerCost.Problems` is the cue to fetch the expanded metadata right away** (`priceWhatCromwellCouldNot`, not while watching), so the header's `≈$` does not wait for the cost modal. `PriceList.Attempt` prices one attempt both ways for the details panel. The header flags a total that is short: Cromwell's while the estimate is missing, the estimate's when `CostBreakdown.ListPriceIncomplete()` (a gap, or an attempt neither reading priced). Gaps are dropped and asked again when the cost modal opens (`PriceList.WithoutGaps`), and the pricer keeps only a Google client or database it managed to open — a failure is never cached. Live check: `PUMBAA_PRICING_E2E=<project> go test ./internal/infrastructure/pricing/ -run TestPricerLive -v`
 
 ## TUI (BubbleTea)
 

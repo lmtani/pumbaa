@@ -146,9 +146,17 @@ func (m Model) renderBasicDetailsBody(node *TreeNode) string {
 		}
 
 		// Resources - only show if has data
-		if cd.CPU != "" || cd.Memory != "" || cd.Disk != "" || cd.Preemptible != "" {
+		if cd.CPU != "" || cd.Memory != "" || cd.Disk != "" || cd.Preemptible != "" || cd.MachineType != "" || cd.GPUType != "" {
 			sb.WriteString("\n")
 			sb.WriteString(titleStyle.Render("Resources") + "\n")
+			// The machine type and the accelerators the task asked for:
+			// what was billed, whatever CPU and memory say below.
+			if cd.MachineType != "" {
+				sb.WriteString(labelStyle.Render("Machine: ") + valueStyle.Render(cd.MachineType) + "\n")
+			}
+			if cd.GPUType != "" {
+				sb.WriteString(labelStyle.Render("GPU: ") + valueStyle.Render(fmt.Sprintf("%d × %s", max(cd.GPUCount, 1), cd.GPUType)) + "\n")
+			}
 			if cd.CPU != "" {
 				sb.WriteString(labelStyle.Render("CPU: ") + valueStyle.Render(cd.CPU) + "\n")
 			}
@@ -160,6 +168,15 @@ func (m Model) renderBasicDetailsBody(node *TreeNode) string {
 			}
 			if cd.Preemptible != "" {
 				sb.WriteString(labelStyle.Render("Preemptible: ") + valueStyle.Render(cd.Preemptible) + "\n")
+			}
+			// What this attempt got, which the allowance above does not say:
+			// the last try of a preemptible task runs on demand.
+			if cd.Region() != "" && !cd.CacheHit && !cd.VMStartTime.IsZero() {
+				kind := "on-demand VM"
+				if cd.RanPreemptible {
+					kind = "spot VM"
+				}
+				sb.WriteString(labelStyle.Render("Ran on: ") + valueStyle.Render(kind) + "\n")
 			}
 		}
 
@@ -181,12 +198,8 @@ func (m Model) renderBasicDetailsBody(node *TreeNode) string {
 			sb.WriteString(m.renderCacheSection(node))
 		}
 
-		// Cost
-		if cd.VMCostPerHour > 0 {
-			sb.WriteString("\n")
-			sb.WriteString(titleStyle.Render("Cost") + "\n")
-			sb.WriteString(labelStyle.Render("VM Cost/Hour: ") + valueStyle.Render(fmt.Sprintf("$%.4f", cd.VMCostPerHour)) + "\n")
-		}
+		// Cost: Cromwell's rate and, where it says something else, Pumbaa's
+		sb.WriteString(m.renderCostSection(cd))
 
 		// Google Batch (if applicable)
 		if cd.Backend != "" || cd.JobID != "" {

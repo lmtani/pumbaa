@@ -135,6 +135,18 @@ type Call struct {
 	// Cost
 	VMCostPerHour float64
 
+	// What the VM was, as far as the metadata tells — enough to look its
+	// list price up (pricing.go). MachineType is the predefined type the
+	// task asked for, empty when Cromwell sized a custom machine itself;
+	// the GPU fields are the accelerators attached on top.
+	MachineType string
+	GPUType     string
+	GPUCount    int
+	// RanPreemptible reports whether this attempt ran on a spot VM. The
+	// Preemptible attribute above is how many attempts may; this is whether
+	// this one did.
+	RanPreemptible bool
+
 	// Inputs/Outputs
 	Inputs  map[string]any
 	Outputs map[string]any

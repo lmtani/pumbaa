@@ -55,6 +55,9 @@ type Deps struct {
 	History      ports.RunHistoryReader
 	Host         ports.HostProvider
 	Exporter     history.Exporter
+	// Pricer adds list prices to the cost action. Without it the action
+	// reports Cromwell's figures alone.
+	Pricer ports.VMPricer
 }
 
 func builtinActions() []actionSpec {
@@ -126,10 +129,10 @@ func builtinActions() []actionSpec {
 		},
 		{
 			name:            "cost",
-			description:     "Per-task cost breakdown (subworkflows included): real dollars from VM rates, resource-hour estimates kept separate, most expensive first. Required: workflow_id.",
+			description:     "Per-task cost breakdown (subworkflows included): Cromwell's dollars, the list price where Cromwell's is incomplete (GPUs, machine types it cannot price), resource-hour estimates kept separate, most expensive first. Required: workflow_id.",
 			requiresFetcher: true,
 			build: func(deps Deps) types.Handler {
-				return cromwell.NewCostHandler(deps.Fetcher)
+				return cromwell.NewCostHandler(deps.Fetcher, deps.Pricer)
 			},
 		},
 		{

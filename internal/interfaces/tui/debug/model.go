@@ -54,6 +54,20 @@ type Model struct {
 	runNote   string
 
 	totalCost float64 // Cached total cost from API
+	// costProblems is what the server said it could not price on the way to
+	// that total.
+	costProblems []string
+
+	// List prices, pumbaa's own reading of the same VMs next to Cromwell's
+	// (pricing.go). prices is nil until the first answer; listPriceTotal is
+	// what the header shows, zero when it has nothing to add.
+	pricer         ports.VMPricer
+	prices         *workflow.PriceList
+	pricesInFlight int
+	listPriceTotal float64
+	// listPriceShort says listPriceTotal leaves part of the run out: the
+	// header flags it rather than let it read as the run's cost.
+	listPriceShort bool
 
 	// View state persistence
 	nodeStates map[string]NodeViewState
@@ -277,6 +291,7 @@ func (m Model) Init() tea.Cmd {
 		m.loadingSpinner.Tick,
 		m.fetchTotalCost(),
 		m.fetchRunNote(),
+		m.priceCmd(m.metadata),
 	)
 }
 
