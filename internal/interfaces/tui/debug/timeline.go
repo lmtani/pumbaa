@@ -70,13 +70,14 @@ type timeline struct {
 type subworkflowResolver func(call workflow.Call) *WorkflowMetadata
 
 // buildTimeline lays out wf's calls, descending into every subworkflow resolve
-// can produce. Calls that have not ended are drawn up to now.
+// can produce. While wf is still going, what has not ended is drawn up to now.
 func buildTimeline(wf *WorkflowMetadata, resolve subworkflowResolver, by timelineSort, now time.Time) *timeline {
 	tl := &timeline{start: wf.Start, end: wf.End}
-	if !tl.start.IsZero() && tl.end.IsZero() {
+	live := wf.End.IsZero() && !wf.IsTerminal()
+	if live && !tl.start.IsZero() {
 		tl.end = now
 	}
-	b := timelineBuilder{resolve: resolve, now: now, tl: tl}
+	b := timelineBuilder{resolve: resolve, now: now, live: live, finished: wf.End, tl: tl}
 	tl.rows = b.rows([]*WorkflowMetadata{wf})
 	for _, r := range tl.rows {
 		if tl.start.IsZero() || r.start.Before(tl.start) {
@@ -86,6 +87,9 @@ func buildTimeline(wf *WorkflowMetadata, resolve subworkflowResolver, by timelin
 			tl.end = r.end
 		}
 	}
+	if tl.end.Before(tl.start) {
+		tl.end = tl.start
+	}
 	sortTimelineRows(tl.rows, by)
 	return tl
 }
@@ -93,7 +97,30 @@ func buildTimeline(wf *WorkflowMetadata, resolve subworkflowResolver, by timelin
 type timelineBuilder struct {
 	resolve subworkflowResolver
 	now     time.Time
-	tl      *timeline
+	// live says the workflow the timeline shows is still going; finished is
+	// when it ended (zero while live, or when the server recorded no end).
+	live     bool
+	finished time.Time
+	tl       *timeline
+}
+
+// spanEnd is where the bar of an attempt ends. An attempt with no end is
+// drawn up to now only while it is running in a workflow that is still going,
+// the rule the domain follows for cost (windowHours). Any other one (aborted,
+// failed, or left Running by a workflow that is over) stops where the workflow
+// did: drawn up to now it would stretch the axis of a one-hour run to today
+// and squeeze the real bars into a corner.
+func (b timelineBuilder) spanEnd(a workflow.Call) time.Time {
+	if !a.End.IsZero() && !a.End.Before(a.Start) {
+		return a.End
+	}
+	if b.live && a.Status == workflow.StatusRunning {
+		return b.now
+	}
+	if b.finished.After(a.Start) {
+		return b.finished
+	}
+	return a.Start
 }
 
 // shardKey identifies one execution of a call across the merged workflow
@@ -146,10 +173,7 @@ func (b timelineBuilder) row(callName string, executions map[shardKey][]workflow
 				continue
 			}
 			started = true
-			end := a.End
-			if end.IsZero() || end.Before(a.Start) {
-				end = b.now
-			}
+			end := b.spanEnd(a)
 			lost := a.Attempt != final.Attempt
 			if lost {
 				row.retried++
