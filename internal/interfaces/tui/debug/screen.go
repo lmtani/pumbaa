@@ -43,10 +43,12 @@ func (m *Model) Suspend() {
 
 // Reactivate resumes what Suspend paused, refreshing right away since the
 // snapshot may be stale, and re-requests lineages whose answers went to the
-// screen on top (the resolver memoizes, so this is cheap).
+// screen on top (the resolver memoizes, so this is cheap). The fetches of
+// expanded metadata are forgotten for the same reason, so the timeline and the
+// cost breakdown ask again when opened.
 func (m *Model) Reactivate() tea.Cmd {
 	m.lineage.forgetPending()
-	cmds := []tea.Cmd{m.ResumeCmd(), m.ensureSelectedLineage()}
+	cmds := []tea.Cmd{m.ResumeCmd(), m.ensureSelectedLineage(), m.forgetExpandedFetches()}
 
 	if m.watchSuspended {
 		m.watchSuspended = false

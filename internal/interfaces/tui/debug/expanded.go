@@ -67,6 +67,13 @@ func (m *Model) retryExpanded(workflowID string) {
 // loaded metadata and redraws the modal waiting for it, if still open.
 func (m Model) handleExpandedLoaded(msg expandedLoadedMsg) (tea.Model, tea.Cmd) {
 	c := &m.expanded
+	// Async messages go to whichever debug screen is on top, so an answer this
+	// screen is not waiting for was asked by another one (or by a fetch that
+	// forgetExpandedFetches gave up on): it describes a run this screen does
+	// not show.
+	if !c.loading[msg.workflowID] {
+		return m, nil
+	}
 	delete(c.loading, msg.workflowID)
 	if msg.err != nil {
 		if c.failed == nil {
@@ -93,7 +100,17 @@ func (m Model) handleExpandedLoaded(msg expandedLoadedMsg) (tea.Model, tea.Cmd) 
 }
 
 // resetExpanded drops the expanded metadata: it described the previous
-// snapshot of a workflow being watched.
+// snapshot of a workflow being watched. A fetch in flight stays expected: its
+// answer is about to come, and is no older than what was dropped.
 func (m *Model) resetExpanded() {
-	m.expanded = expandedCache{}
+	m.expanded = expandedCache{loading: m.expanded.loading}
+}
+
+// forgetExpandedFetches gives up on the fetches in flight: their answers went
+// to the screen that covered this one, and waiting for them would leave the
+// timeline and the cost breakdown loading forever. An open timeline asks again
+// right away; anything else asks when it is next opened.
+func (m *Model) forgetExpandedFetches() tea.Cmd {
+	m.expanded.loading = nil
+	return m.refreshTimeline()
 }
