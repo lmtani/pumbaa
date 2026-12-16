@@ -495,19 +495,56 @@ var timelineTickSteps = []time.Duration{
 	24 * time.Hour, 7 * 24 * time.Hour,
 }
 
-// firstTick is the first multiple of step at or after start, counted on the
-// local clock from start's local midnight, so ticks fall on round local times
-// whatever the zone's offset. time.Truncate counts from UTC instead: in a
-// -03:00 zone a day step would tick at 21:00, and a +05:30 one would put every
-// hourly tick on the half hour.
-func firstTick(start time.Time, step time.Duration) time.Time {
-	local := start.Local()
-	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
-	t := midnight.Add(local.Sub(midnight).Truncate(step))
-	if t.Before(local) {
-		t = t.Add(step)
+// timelineTicks returns the axis ticks from start to start+span: the multiples
+// of step counted on the local wall clock from each local midnight, so they
+// fall on round local times whatever the zone. Counted from UTC
+// (time.Truncate) a day step would tick at 21:00 in a -03:00 zone and every
+// hourly tick would land on the half hour in a +05:30 one. Counted in elapsed
+// time from the first tick, a run crossing a daylight-saving change would have
+// every tick after it an hour off: day ticks at 23:00, labeled with the day
+// before.
+func timelineTicks(start time.Time, span, step time.Duration) []time.Time {
+	const day = 24 * time.Hour
+	from := start.Local()
+	to := from.Add(span)
+	year, month, dayOfMonth := from.Date()
+	// midnight of the n-th day after the start's, plus sinceMidnight on that
+	// day's own clock: time.Date takes wall-clock fields, so a day of 23 or
+	// 25 hours still ticks at 06:00, 12:00 and 18:00.
+	wall := func(n int, sinceMidnight time.Duration) time.Time {
+		return time.Date(year, month, dayOfMonth+n, 0, 0, int(sinceMidnight/time.Second), 0, time.Local)
 	}
-	return t
+
+	var ticks []time.Time
+	if step >= day {
+		every := int(step / day)
+		for n := 0; !wall(n, 0).After(to); n += every {
+			if t := wall(n, 0); !t.Before(from) {
+				ticks = append(ticks, t)
+			}
+		}
+		return ticks
+	}
+
+	// Every step tried divides a day, so each day's ticks start over at its
+	// midnight. The first day starts at the last tick before the run did.
+	hour, minute, second := from.Clock()
+	first := (time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute + time.Duration(second)*time.Second).Truncate(step)
+	for n := 0; !wall(n, 0).After(to); n, first = n+1, 0 {
+		for sinceMidnight := first; sinceMidnight < day; sinceMidnight += step {
+			t := wall(n, sinceMidnight)
+			if t.After(to) {
+				break
+			}
+			// A wall time skipped or repeated by a clock change comes back
+			// as a neighbouring instant: keep the ticks strictly increasing.
+			if t.Before(from) || (len(ticks) > 0 && !t.After(ticks[len(ticks)-1])) {
+				continue
+			}
+			ticks = append(ticks, t)
+		}
+	}
+	return ticks
 }
 
 // timelineAxis returns the clock labels and the ruler drawn over the bars:
@@ -536,7 +573,7 @@ func timelineAxis(start time.Time, span time.Duration, width int) (labels, ruler
 	l := timelineLayout{axisStart: start, span: span, barW: width}
 	nextFree := 0
 	if span > 0 {
-		for t := firstTick(start, step); !t.After(start.Add(span)); t = t.Add(step) {
+		for _, t := range timelineTicks(start, span, step) {
 			c := l.col(t)
 			if c >= width {
 				break
