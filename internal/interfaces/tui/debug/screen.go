@@ -63,6 +63,10 @@ func (m *Model) Reactivate() tea.Cmd {
 		m.watchRefreshing = true
 		cmds = append(cmds, m.refreshWorkflowMetadata())
 	}
+	// The subworkflows fetched for the estimate may have answered the screen
+	// on top too: nothing else would ask for them again before the breakdown
+	// is opened, and the header would keep Cromwell's short total.
+	cmds = append(cmds, m.priceWhatCromwellCouldNot())
 	return tea.Batch(cmds...)
 }
 

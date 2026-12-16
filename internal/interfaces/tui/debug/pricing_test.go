@@ -382,3 +382,24 @@ func TestAttemptDollarsKeepsFractionsOfACent(t *testing.T) {
 		}
 	}
 }
+
+// The screen was put under another one while the subworkflows were on their
+// way: the answer went to the screen on top. Back on top it asks again,
+// or the header would keep Cromwell's short total until the breakdown was
+// opened.
+func TestEstimateIsAskedForAgainAfterTheScreenWasParked(t *testing.T) {
+	root, fetcher := nestedGPUFixture()
+	m := pricingModel(t, root, fetcher, &countingPricer{})
+	updated, lost := m.Update(costLoadedMsg{cost: couldNotPrice})
+	m = updated.(Model)
+	if lost == nil {
+		t.Fatal("the subworkflows should be on their way")
+	}
+
+	m.Suspend()
+	m = settle(m, m.Reactivate())
+
+	if header := m.renderHeader(); !strings.Contains(header, "≈$2.2000") {
+		t.Errorf("back on top the header should get its estimate, fetches = %v:\n%s", fetcher.fetches, header)
+	}
+}
