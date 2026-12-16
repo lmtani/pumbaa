@@ -144,9 +144,13 @@ func (m Model) fetchTimelineMetadata(workflowID string) tea.Cmd {
 }
 
 func (m Model) handleTimelineLoaded(msg timelineLoadedMsg) (tea.Model, tea.Cmd) {
-	if m.timelineLoading == msg.workflowID {
-		m.timelineLoading = ""
+	// Async messages go to whichever debug screen is on top, so an answer this
+	// screen is not waiting for was asked by another one (or by a fetch that
+	// Reactivate gave up on): it describes a run this screen does not show.
+	if msg.workflowID == "" || msg.workflowID != m.timelineLoading {
+		return m, nil
 	}
+	m.timelineLoading = ""
 	if msg.err != nil {
 		m.lastError = msg.err.Error()
 		if msg.workflowID == m.timelineWorkflowID {
@@ -164,6 +168,25 @@ func (m Model) handleTimelineLoaded(msg timelineLoadedMsg) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 	return m.showTimeline()
+}
+
+// refreshTimeline redraws the open timeline in place, fetching again whatever
+// it lacks. It does nothing while the timeline is closed.
+func (m *Model) refreshTimeline() tea.Cmd {
+	if m.activeModal != ModalGlobalTimeline {
+		return nil
+	}
+	next, cmd := m.showTimeline()
+	*m = next
+	return cmd
+}
+
+// forgetTimelineFetch gives up on the fetch in flight: its answer went to the
+// screen that covered this one, and waiting for it would leave the timeline
+// loading forever.
+func (m *Model) forgetTimelineFetch() tea.Cmd {
+	m.timelineLoading = ""
+	return m.refreshTimeline()
 }
 
 // resetTimelineCache drops the expanded metadata fetched for the timeline: it
@@ -189,7 +212,11 @@ func (m Model) timelineNote(tl *timeline) string {
 	case m.timelineLoading != "" && m.timelineLoading == m.timelineWorkflowID:
 		return infoNoteStyle.Render("⏳ Loading subworkflows...")
 	case m.timelineError != "":
-		return errorStyle.Render("Could not load subworkflows: " + m.timelineError)
+		// One line of it: an error can be a whole HTML page (a proxy's 504),
+		// and the note sits in the fixed header, above the rows. The error
+		// modal has the full text.
+		reason, _, _ := strings.Cut(strings.TrimSpace(m.timelineError), "\n")
+		return errorStyle.Render(common.TruncateWidth("Could not load subworkflows: "+strings.TrimSpace(reason), m.width-10))
 	case tl != nil && tl.pending > 0:
 		note := fmt.Sprintf("%d subworkflow run(s) not loaded", tl.pending)
 		if m.fetcher == nil {
@@ -228,17 +255,22 @@ func (m Model) handleGlobalTimelineModalKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd
 		} else {
 			m.timelineSort = timelineByStart
 		}
-		m.renderTimelineContent(m.timelineData())
-		m.timelineViewport.GotoTop()
-		return m, nil
+		// Through showTimeline, not a bare redraw: a watch refresh drops the
+		// fetched subworkflows, and this is where they are asked for again.
+		next, cmd := m.showTimeline()
+		next.timelineViewport.GotoTop()
+		return next, cmd
 	}
 	if msg.String() == "c" {
 		m.timelineCritical = !m.timelineCritical
-		m.renderTimelineContent(m.timelineData())
-		return m, nil
+		return m.showTimeline()
 	}
 	actions := viewportModalActions{
 		onClose: func(m *Model) { m.activeModal = ModalNone },
+		// The rows do not pan: the axis above them stays put, so a row moved
+		// sideways would no longer sit under its own times.
+		onLeft:  func(*Model) {},
+		onRight: func(*Model) {},
 	}
 	cmd, handled := m.handleViewportModalKeys(msg, &m.timelineViewport, actions)
 	if handled {
@@ -534,6 +566,22 @@ var timelineTickSteps = []time.Duration{
 	24 * time.Hour, 7 * 24 * time.Hour,
 }
 
+// firstTick is the first multiple of step at or after start, counted from
+// midnight on the clock the labels are printed in (start's own zone), so ticks
+// fall on round times whatever that zone's offset. time.Truncate counts from
+// UTC instead: at -03:00 a day step would tick at 21:00 and midnight would
+// never be labeled with its date, and at +05:30 every hourly tick would land
+// on the half hour.
+func firstTick(start time.Time, step time.Duration) time.Time {
+	year, month, day := start.Date()
+	midnight := time.Date(year, month, day, 0, 0, 0, 0, start.Location())
+	t := midnight.Add(start.Sub(midnight).Truncate(step))
+	if t.Before(start) {
+		t = t.Add(step)
+	}
+	return t
+}
+
 // timelineAxis returns the clock labels and the ruler drawn over the bars:
 // ticks on round times, at the smallest interval whose labels do not collide.
 // A tick at midnight is labeled with the date, so a run crossing days reads
@@ -560,11 +608,7 @@ func timelineAxis(start time.Time, span time.Duration, width int) (labels, ruler
 	l := timelineLayout{axisStart: start, span: span, barW: width}
 	nextFree := 0
 	if span > 0 {
-		t := start.Truncate(step)
-		if t.Before(start) {
-			t = t.Add(step)
-		}
-		for ; !t.After(start.Add(span)); t = t.Add(step) {
+		for t := firstTick(start, step); !t.After(start.Add(span)); t = t.Add(step) {
 			c := l.col(t)
 			if c >= width {
 				break

@@ -416,3 +416,219 @@ func TestTimelineSortKeyTogglesTheOrder(t *testing.T) {
 		t.Error("s should switch the timeline to longest first")
 	}
 }
+
+// deliver runs a command and feeds every message it produces back to the
+// model, batches and follow-up commands included, as the program would.
+func deliver(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	if cmd == nil {
+		return m
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, c := range batch {
+			m = deliver(t, m, c)
+		}
+		return m
+	}
+	updated, next := m.Update(msg)
+	return deliver(t, updated.(Model), next)
+}
+
+// A call with a start and no end is drawn up to now only while it is running
+// in a workflow that is still going. In a run that is over it used to stretch
+// the axis to today, squeezing an hour of real bars into a corner.
+func TestBuildTimelineDoesNotStretchAFinishedRunToNow(t *testing.T) {
+	aWeekLater := at(7 * 24 * 60)
+	for _, status := range []workflow.Status{workflow.StatusAborted, workflow.StatusFailed, workflow.StatusRunning} {
+		root := &WorkflowMetadata{ID: "root", Status: workflow.StatusAborted, Start: at(0), End: at(60),
+			Calls: map[string][]workflow.Call{
+				"Root.Done":  {timedCall("Root.Done", -1, 1, "Done", 0, 50)},
+				"Root.Stuck": {{Name: "Root.Stuck", ShardIndex: -1, Attempt: 1, Status: status, Start: at(10)}},
+			}}
+
+		tl := buildTimeline(root, "", nil, timelineByStart, aWeekLater)
+
+		if !tl.end.Equal(at(60)) {
+			t.Errorf("%s call without an end: axis ends %v, want the workflow's end %v", status, tl.end, at(60))
+		}
+		if stuck := findRow(tl.rows, "Stuck"); stuck == nil || !stuck.end.Equal(at(60)) {
+			t.Errorf("%s call without an end should be drawn up to the workflow's end, got %+v", status, stuck)
+		}
+	}
+}
+
+func TestBuildTimelineOnlyRunningCallsFollowNow(t *testing.T) {
+	root := &WorkflowMetadata{ID: "root", Status: workflow.StatusRunning, Start: at(0), Calls: map[string][]workflow.Call{
+		"Root.Running": {{Name: "Root.Running", ShardIndex: -1, Attempt: 1, Status: workflow.StatusRunning, Start: at(5)}},
+		"Root.Failed":  {{Name: "Root.Failed", ShardIndex: -1, Attempt: 1, Status: workflow.StatusFailed, Start: at(10)}},
+	}}
+
+	tl := buildTimeline(root, "", nil, timelineByStart, at(30))
+
+	if running := findRow(tl.rows, "Running"); !running.end.Equal(at(30)) {
+		t.Errorf("running call ends %v, want now", running.end)
+	}
+	if failed := findRow(tl.rows, "Failed"); !failed.end.Equal(at(10)) {
+		t.Errorf("a failed call with no end has no known length, got one up to %v", failed.end)
+	}
+}
+
+// time.Truncate counts from UTC, so the ticks were only round where the
+// labels are printed in UTC.
+func TestTimelineAxisTicksOnTheClockOfItsLabels(t *testing.T) {
+	// Two-hour ticks at -03:00: from UTC they fall on odd hours and skip
+	// midnight, the tick that carries the date.
+	west := time.FixedZone("-03", -3*60*60)
+	labels, _ := timelineAxis(time.Date(2026, 12, 10, 18, 23, 0, 0, west), 20*time.Hour, 100)
+	for _, want := range []string{"20:00", "22:00", "11 Dec", "02:00"} {
+		if !strings.Contains(labels, want) {
+			t.Errorf("-03:00: labels %q missing %q", labels, want)
+		}
+	}
+	if strings.Contains(labels, "19:00") {
+		t.Errorf("-03:00: labels %q tick on UTC's even hours, not the zone's", labels)
+	}
+
+	// Hourly ticks at +05:30: from UTC every one lands on the half hour.
+	east := time.FixedZone("+0530", 5*60*60+30*60)
+	labels, _ = timelineAxis(time.Date(2026, 12, 10, 18, 23, 0, 0, east), 10*time.Hour, 100)
+	for _, want := range []string{"19:00", "11 Dec", "04:00"} {
+		if !strings.Contains(labels, want) {
+			t.Errorf("+05:30: labels %q missing %q", labels, want)
+		}
+	}
+	if strings.Contains(labels, ":30") {
+		t.Errorf("+05:30: labels %q should tick on the hour", labels)
+	}
+}
+
+// The answer to a fetch goes to the debug screen on top. A screen parked
+// while its fetch was in flight never gets it, and used to wait forever.
+func TestTimelineAsksAgainAfterTheScreenWasParked(t *testing.T) {
+	root, fetcher := timelineFixture()
+	m := timelineTestModel(t, root, fetcher, 140, 40)
+	m, lost := openTimeline(t, m, m.tree)
+	if lost == nil {
+		t.Fatal("opening the timeline should start a fetch")
+	}
+	m.activeModal = ModalNone
+
+	m.Suspend() // another run is opened on top: the answer goes there
+	_ = m.Reactivate()
+
+	m, cmd := openTimeline(t, m, m.tree)
+	if cmd == nil {
+		t.Fatalf("back on the screen the timeline should fetch again, not wait for the lost answer:\n%s", timelineText(m))
+	}
+	m = deliver(t, m, cmd)
+	if text := timelineText(m); !strings.Contains(text, "Align") || strings.Contains(text, "Loading") {
+		t.Errorf("the subworkflow's tasks should be drawn:\n%s", text)
+	}
+}
+
+func TestTimelineIgnoresAnotherScreensAnswer(t *testing.T) {
+	root, fetcher := timelineFixture()
+	m := timelineTestModel(t, root, fetcher, 140, 40)
+	other := &WorkflowMetadata{ID: "other", Name: "Other"}
+
+	updated, _ := m.Update(timelineLoadedMsg{workflowID: "other", metadata: other})
+	m = updated.(Model)
+	updated, _ = m.Update(timelineLoadedMsg{workflowID: "other", err: fmt.Errorf("boom")})
+	m = updated.(Model)
+
+	if _, kept := m.loadedWorkflows()["other"]; kept {
+		t.Error("metadata of a run this screen never asked for should not be kept")
+	}
+	if m.lastError != "" {
+		t.Errorf("another screen's failure is not this screen's error, got %q", m.lastError)
+	}
+}
+
+// A watch refresh drops the fetched subworkflows. Sorting, toggling the
+// critical path and resizing used to redraw without asking for them again,
+// leaving them "(not loaded)".
+func TestTimelineFetchesAgainAfterAWatchRefresh(t *testing.T) {
+	redraws := map[string]tea.Msg{
+		"sort":          tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")},
+		"critical path": tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")},
+		"resize":        tea.WindowSizeMsg{Width: 150, Height: 45},
+	}
+	for name, msg := range redraws {
+		root, fetcher := timelineFixture()
+		m := timelineTestModel(t, root, fetcher, 140, 40)
+		m, cmd := openTimeline(t, m, m.tree)
+		m = deliver(t, m, cmd)
+		m.applyRefreshedMetadata(root)
+
+		updated, cmd := m.Update(msg)
+		m = deliver(t, updated.(Model), cmd)
+
+		if text := timelineText(m); !strings.Contains(text, "Align") || strings.Contains(text, "not loaded") {
+			t.Errorf("%s after a refresh should bring the subworkflows back:\n%s", name, text)
+		}
+		if len(fetcher.fetches) != 2 {
+			t.Errorf("%s after a refresh: fetches = %v, want the first one and one more", name, fetcher.fetches)
+		}
+	}
+}
+
+// failingFetcher fails every metadata fetch with the given error.
+type failingFetcher struct {
+	*fakeFetcher
+	err error
+}
+
+func (f failingFetcher) GetRawMetadataWithOptions(context.Context, string, bool) ([]byte, error) {
+	return nil, f.err
+}
+
+// A proxy answers a timeout with a whole HTML page. Shown in full it took the
+// header, left one line for the rows and pushed the modal off the screen.
+func TestTimelineShowsOneLineOfALongError(t *testing.T) {
+	root, fetcher := timelineFixture()
+	page := "API error (status 504): <html>\n" + strings.Repeat("<p>Gateway Time-out</p>\n", 40) + "</html>"
+	m := NewModel(root, failingFetcher{fakeFetcher: fetcher, err: fmt.Errorf("%s", page)}, nil, nil, nil)
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = updated.(Model)
+
+	m, cmd := openTimeline(t, m, m.tree)
+	m = deliver(t, m, cmd)
+
+	if !strings.Contains(m.timelineHeader, "Could not load subworkflows: API error (status 504)") {
+		t.Errorf("the header should say what failed:\n%s", m.timelineHeader)
+	}
+	if strings.Contains(m.timelineHeader, "Gateway") {
+		t.Errorf("only the first line of the error belongs in the header:\n%s", m.timelineHeader)
+	}
+	if got := lipgloss.Height(m.View()); got != 30 {
+		t.Errorf("view height %d, want the terminal's 30", got)
+	}
+	if !strings.Contains(m.timelineViewport.View(), "Sub") {
+		t.Errorf("the rows should still be visible:\n%s", m.timelineViewport.View())
+	}
+	if !strings.Contains(m.lastError, "Gateway") {
+		t.Error("the full error should stay available to the error modal")
+	}
+}
+
+// The axis is drawn once above the rows and does not scroll with them, so the
+// rows must not move sideways either.
+func TestTimelineRowsDoNotPanAwayFromTheAxis(t *testing.T) {
+	root, fetcher := timelineFixture()
+	m := timelineTestModel(t, root, fetcher, 60, 30) // narrower than a row
+	m, cmd := openTimeline(t, m, m.tree)
+	m = deliver(t, m, cmd)
+	before := m.timelineViewport.View()
+
+	for _, key := range []tea.KeyMsg{{Type: tea.KeyRight}, {Type: tea.KeyRunes, Runes: []rune("l")}, {Type: tea.KeyLeft}} {
+		updated, _ := m.Update(key)
+		m = updated.(Model)
+		if m.timelineViewport.View() != before {
+			t.Fatalf("%s moved the rows under a fixed axis", key)
+		}
+	}
+	if m.activeModal != ModalGlobalTimeline {
+		t.Error("the timeline should still be open")
+	}
+}
