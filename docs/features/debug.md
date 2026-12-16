@@ -75,7 +75,7 @@ Quick actions are context-sensitive and depend on the selected node type. Press 
 | ++1++ | **Inputs** | Open modal with workflow inputs |
 | ++2++ | **Outputs** | Open modal with workflow outputs |
 | ++3++ | **Options** | View submitted workflow options |
-| ++4++ | **Timeline** | Open timeline modal (tasks sorted by duration) |
+| ++4++ | **Timeline** | Open the timeline modal (Gantt of tasks and subworkflows) |
 | ++5++ | **Workflow Log** | Load and display workflow log |
 
 ### Task / Shard Nodes
@@ -145,17 +145,19 @@ If the chain cannot be followed to the end (a source whose metadata was deleted,
 
 ## :material-timer-outline: Timeline Analysis
 
-Press ++4++ on a **Workflow** or **SubWorkflow** node to open the timeline modal.
+Press ++4++ on a **Workflow** or **SubWorkflow** node to open the timeline modal: a Gantt chart of the run, every bar drawn against the same clock.
 
-The timeline shows:
+- **Subworkflows are expanded**, however deep: each one is a group (`━` across its span) with its own calls indented under it
+- **Scatters are one line** (`Task ×51`); the shards of a scattered subworkflow are merged, so a task run once per shard is a single `×N` line
+- **Retried attempts** (preempted, or failed and run again) are drawn as `▒` and counted with `⟳N`; call-cache hits are marked `⇠`
+- **Running tasks** are drawn up to now; a task with no recorded end in a run that is over (aborted, for one) stops where the run did
+- The **time axis** stays at the top while you scroll, ticking on round times; midnight is labeled with the date, so a run crossing days reads unambiguously
+- ++s++ switches between **execution order** (by start) and **longest first** (within each level)
 
-- **Tasks sorted by duration** (longest first)
-- **Visual timeline bars** showing when each task ran relative to workflow start
-- **Time range** for each task (start → end)
-- **Status icons** (✓ Done, ● Running, ✗ Failed, ↺ Preempted)
+Subworkflows not yet loaded in the tree are fetched in the background (one request for the expanded metadata), as the cost modal does. Offline (`--file`), the ones missing from the file are shown as *not loaded*: open the run with `--id`, or save its metadata with `expandSubWorkflows=true`.
 
-!!! tip "Subworkflow Timelines"
-    Navigate to a subworkflow node and press ++4++ to see its specific timeline, separate from the parent workflow.
+!!! tip "Zooming in"
+    The workflow's timeline puts every level on the whole run's clock. Navigate to a subworkflow node and press ++4++ to see its timeline on its own, its span filling the axis.
 
 ## :material-currency-usd: Cost Breakdown
 

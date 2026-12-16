@@ -303,6 +303,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case timelineLoadedMsg:
+		return m.handleTimelineLoaded(msg)
+
 	case lineageResolvedMsg:
 		return m.handleLineageResolved(msg)
 
@@ -323,7 +326,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.recalcPanelWidths()
 		// Panel height minus the details title and its blank line
 		m.detailViewport.Height = common.ContentPanelHeight(m.height) - 2
-		m.resizeActiveModal()
+		cmd = m.resizeActiveModal()
 		m.updateDetailsContent()
 
 	case tea.KeyMsg:

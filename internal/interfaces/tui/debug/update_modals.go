@@ -243,16 +243,3 @@ func (m Model) handleCallCommandModalKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	return m, nil
 }
-
-func (m Model) handleGlobalTimelineModalKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	actions := viewportModalActions{
-		onClose: func(m *Model) {
-			m.activeModal = ModalNone
-		},
-	}
-	cmd, handled := m.handleViewportModalKeys(msg, &m.globalTimelineViewport, actions)
-	if handled {
-		return m, cmd
-	}
-	return m, nil
-}

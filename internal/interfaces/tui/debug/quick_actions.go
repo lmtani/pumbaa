@@ -121,15 +121,6 @@ func (m Model) openWorkflowOptions(node *TreeNode) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) openWorkflowTimeline(node *TreeNode) (tea.Model, tea.Cmd) {
-	meta := m.workflowMetaFor(node)
-	m.activeModal = ModalGlobalTimeline
-	m.globalTimelineTitle = meta.Name
-	m.globalTimelineViewport = viewport.New(m.width-10, m.height-8)
-	m.globalTimelineViewport.SetContent(m.buildGlobalTimelineContentForMetadata(meta))
-	return m, nil
-}
-
 func (m Model) openWorkflowLogModal(node *TreeNode) (tea.Model, tea.Cmd) {
 	meta := m.workflowMetaFor(node)
 	if meta.WorkflowLog == "" {
