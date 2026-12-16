@@ -151,7 +151,7 @@ Press ++4++ on a **Workflow** or **SubWorkflow** node to open the timeline modal
 - **Subworkflows are expanded**, however deep: each one is a group (`━` across its span) with its own calls indented under it
 - **Scatters are one line** (`Task ×51`); the shards of a scattered subworkflow are merged, so a task run once per shard is a single `×N` line
 - **Retried attempts** (preempted, or failed and run again) are drawn as `▒` and counted with `⟳N`; call-cache hits are marked `⇠`
-- **Running tasks** are drawn up to now
+- **Running tasks** are drawn up to now; a task with no recorded end in a run that is over (aborted, for one) stops where the run did
 - The **time axis** stays at the top while you scroll, ticking on round times; midnight is labeled with the date, so a run crossing days reads unambiguously
 - ++s++ switches between **execution order** (by start) and **longest first** (within each level)
 - ++c++ highlights the **critical path** (see [Task Dependencies](#task-dependencies)) and dims everything else
