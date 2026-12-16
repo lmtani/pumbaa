@@ -103,13 +103,14 @@ func (m Model) handlePricesLoaded(msg pricesLoadedMsg) (tea.Model, tea.Cmd) {
 // and only when it covers the whole run — a total missing its subworkflows
 // would read as the run's.
 func (m *Model) refreshListPrice() {
-	m.listPriceTotal = 0
+	m.listPriceTotal, m.listPriceShort = 0, false
 	if m.metadata == nil || m.prices == nil {
 		return
 	}
 	breakdown := m.displayCostBreakdown()
 	if breakdown.SubworkflowsPending == 0 && breakdown.ListPriceDiffers() {
 		m.listPriceTotal = breakdown.ListTotal
+		m.listPriceShort = breakdown.ListPriceIncomplete()
 	}
 }
 
@@ -130,6 +131,18 @@ func (m *Model) priceWhatCromwellCouldNot() tea.Cmd {
 		return nil
 	}
 	return m.requestExpanded(m.metadata.ID)
+}
+
+// retryPrices drops what the screen's price list could not price and asks
+// again, so a failure (no credentials yet, a network error, a timeout) does
+// not stick for the life of the screen. Opening the cost breakdown calls it,
+// as it calls retryExpanded. Nothing is asked while a lookup is on its way.
+func (m *Model) retryPrices() tea.Cmd {
+	if m.pricer == nil || m.pricesInFlight > 0 || len(m.prices.Gaps()) == 0 {
+		return nil
+	}
+	m.prices = m.prices.WithoutGaps()
+	return m.requestPrices(m.pricedWorkflow())
 }
 
 // estimatePending reports whether Cromwell's total is known to be short and

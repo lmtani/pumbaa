@@ -44,8 +44,14 @@ type subWorkflowErrorMsg struct {
 
 type clearStatusMsg struct{}
 
+// costLoadedMsg carries Cromwell's own total for a workflow and what it could
+// not price. It names the workflow: async messages go to whichever debug screen is on
+// top, and another run's total and problems would set this one's header and
+// start fetching its subworkflows. A failed fetch keeps what was known.
 type costLoadedMsg struct {
-	cost workflowDomain.ServerCost
+	workflowID string
+	cost       workflowDomain.ServerCost
+	err        error
 }
 
 // runNoteLoadedMsg carries the local description of this run, empty when
@@ -82,6 +88,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case costLoadedMsg:
+		if m.metadata == nil || msg.workflowID != m.metadata.ID || msg.err != nil {
+			return m, nil
+		}
 		m.totalCost = msg.cost.Total
 		m.costProblems = msg.cost.Problems
 		if m.activeModal == ModalCost {

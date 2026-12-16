@@ -65,6 +65,9 @@ type Model struct {
 	prices         *workflow.PriceList
 	pricesInFlight int
 	listPriceTotal float64
+	// listPriceShort says listPriceTotal leaves part of the run out: the
+	// header flags it rather than let it read as the run's cost.
+	listPriceShort bool
 
 	// View state persistence
 	nodeStates map[string]NodeViewState

@@ -351,3 +351,50 @@ func TestAttemptPricesBothReadings(t *testing.T) {
 		t.Errorf("without a list = %+v, want the hours and nothing quoted", unpriced)
 	}
 }
+
+func TestWithoutGapsForgetsOnlyWhatFailed(t *testing.T) {
+	list := NewPriceList()
+	g2 := g2Call(1)
+	list.SetMachine(g2.machineSpec(), MachineRate{PerHour: 0.85, BuiltInGPUs: 1})
+	e2 := MachineSpec{Type: "e2-medium", Region: "us-east1"}
+	list.MissMachine(e2, "no Google credentials")
+
+	retry := list.WithoutGaps()
+	if len(retry.Gaps()) != 0 || len(list.Gaps()) != 1 {
+		t.Errorf("gaps: %v after, %v before; want them dropped from the copy only", retry.Gaps(), list.Gaps())
+	}
+	needs := PricingNeeds{Machines: []MachineSpec{g2.machineSpec(), e2}}.Without(retry)
+	if len(needs.Machines) != 1 || needs.Machines[0].Type != "e2-medium" {
+		t.Errorf("needs = %+v, want only what failed asked again", needs.Machines)
+	}
+	var none *PriceList
+	if none.WithoutGaps() != nil {
+		t.Error("a list never asked for stays nil")
+	}
+}
+
+// The list-price total is a floor when something in it could not be priced:
+// a gap of the list, or a VM Cromwell had no rate for and no type was named.
+func TestListPriceIncomplete(t *testing.T) {
+	g2 := g2Call(2)
+	custom := g2Call(1)
+	custom.Name, custom.MachineType, custom.GPUType, custom.GPUCount = "WF.Custom", "", "", 0
+	list := NewPriceList()
+	list.SetMachine(g2.machineSpec(), MachineRate{PerHour: 0.85, BuiltInGPUs: 1})
+
+	complete := (&Workflow{Calls: map[string][]Call{"WF.Variants": {g2}}}).CalculateCostBreakdownWith(list)
+	if complete.ListPriceIncomplete() {
+		t.Errorf("everything was priced: %+v", complete)
+	}
+	partial := (&Workflow{Calls: map[string][]Call{"WF.Variants": {g2}, "WF.Custom": {custom}}}).CalculateCostBreakdownWith(list)
+	if !partial.ListPriceIncomplete() || partial.UnpricedAttempts != 1 {
+		t.Errorf("the custom machine was priced by no one: incomplete %v, unpriced %d", partial.ListPriceIncomplete(), partial.UnpricedAttempts)
+	}
+	list.MissGPU(GPUSpec{Type: "nvidia-l4", Region: "us-east1"}, "not in the list")
+	if !(&Workflow{Calls: map[string][]Call{"WF.Variants": {g2}}}).CalculateCostBreakdownWith(list).ListPriceIncomplete() {
+		t.Error("a gap of the list leaves something out")
+	}
+	if (&Workflow{Calls: map[string][]Call{"WF.Custom": {custom}}}).CalculateCostBreakdownWith(nil).ListPriceIncomplete() {
+		t.Error("without a list there is no list-price total to call incomplete")
+	}
+}

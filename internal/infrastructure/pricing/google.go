@@ -32,14 +32,15 @@ var errNotFound = errors.New("not found")
 
 // googleAPI reads the two things pricing needs from Google Cloud: the price
 // list and the shape of a machine type. The client is built on first use, so
-// a process that prices nothing never looks for credentials.
+// a process that prices nothing never looks for credentials. Only a client
+// that was built is kept: credentials set up while pumbaa runs (`gcloud auth
+// application-default login` in another terminal) are found by the next call.
 type googleAPI struct {
 	billingURL string
 	computeURL string
 
-	once   sync.Once
+	mu     sync.Mutex
 	client *http.Client
-	err    error
 }
 
 func newGoogleAPI() *googleAPI {
@@ -47,17 +48,18 @@ func newGoogleAPI() *googleAPI {
 }
 
 func (g *googleAPI) httpClient(ctx context.Context) (*http.Client, error) {
-	g.once.Do(func() {
-		if g.client != nil {
-			return
-		}
-		// The client outlives this call, so it must not inherit its deadline.
-		g.client, _, g.err = htransport.NewClient(context.WithoutCancel(ctx), option.WithScopes(cloudPlatformScope))
-	})
-	if g.err != nil {
-		return nil, fmt.Errorf("no Google credentials: %w", g.err)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.client != nil {
+		return g.client, nil
 	}
-	return g.client, nil
+	// The client outlives this call, so it must not inherit its deadline.
+	client, _, err := htransport.NewClient(context.WithoutCancel(ctx), option.WithScopes(cloudPlatformScope))
+	if err != nil {
+		return nil, fmt.Errorf("no Google credentials: %w", err)
+	}
+	g.client = client
+	return client, nil
 }
 
 // eachSKU calls visit for every Compute Engine entry of the price list. The

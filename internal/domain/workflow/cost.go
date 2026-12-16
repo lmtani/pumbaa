@@ -53,6 +53,9 @@ type CostBreakdown struct {
 	// when none was needed. PricingGaps is what could not be priced.
 	PricesAsOf  time.Time
 	PricingGaps []PricingGap
+	// UnpricedAttempts counts the attempts that ran on a VM Cromwell gave no
+	// rate for and the list could not price either: neither total has them.
+	UnpricedAttempts int
 	// listPriced is whether a price list was applied at all: without one the
 	// list-price fields are empty, not a second opinion of zero dollars.
 	listPriced bool
@@ -74,6 +77,13 @@ type ServerCost struct {
 // back to the resource-hours estimate.
 func (b *CostBreakdown) HasEstimates() bool {
 	return b.EstimatedTotal > 0
+}
+
+// ListPriceIncomplete reports whether the list-price total leaves part of the
+// run out: something the price list could not price, or an attempt neither
+// Cromwell nor the list put a rate on. Such a total is a floor, not the run's.
+func (b *CostBreakdown) ListPriceIncomplete() bool {
+	return b.listPriced && (len(b.PricingGaps) > 0 || b.UnpricedAttempts > 0)
 }
 
 // ListPriceDiffers reports whether the list prices tell a different total
@@ -106,7 +116,7 @@ func (w *Workflow) CalculateCostBreakdownWith(prices *PriceList) *CostBreakdown 
 	}
 	aggregations := make(map[string]*agg)
 	var order []string
-	pending := 0
+	pending, unpriced := 0, 0
 	// A single anchor for the whole traversal: running attempts accrue their
 	// cost up to this instant.
 	now := time.Now()
@@ -137,6 +147,9 @@ func (w *Workflow) CalculateCostBreakdownWith(prices *PriceList) *CostBreakdown 
 					order = append(order, short)
 				}
 				cost := priceAttempt(call, prices, now)
+				if cost.unpriced {
+					unpriced++
+				}
 				a.actual += cost.actual
 				a.estimated += cost.estimated
 				a.list += cost.list
@@ -155,6 +168,7 @@ func (w *Workflow) CalculateCostBreakdownWith(prices *PriceList) *CostBreakdown 
 	breakdown := &CostBreakdown{
 		SubworkflowsPending: pending,
 		PricingGaps:         prices.Gaps(),
+		UnpricedAttempts:    unpriced,
 	}
 	if prices != nil {
 		breakdown.PricesAsOf = prices.AsOf
@@ -221,6 +235,8 @@ type attemptCost struct {
 	list      float64 // list-price dollars
 	gpu       float64 // the accelerator part of list
 	hours     float64 // billable VM time
+	// unpriced: Cromwell had no rate for the VM and the list has none either
+	unpriced bool
 }
 
 // priceAttempt tells one attempt's cost: Cromwell's dollars and the list
@@ -232,10 +248,12 @@ func priceAttempt(call Call, prices *PriceList, now time.Time) attemptCost {
 	if call.VMCostPerHour > 0 && hours > 0 {
 		cost.actual = call.VMCostPerHour * hours
 	}
-	if quote, ok := prices.Quote(call); ok && hours > 0 {
+	quote, quoted := prices.Quote(call)
+	if quoted && hours > 0 {
 		cost.list = quote.PerHour * hours
 		cost.gpu = quote.GPUPerHour * hours
 	}
+	cost.unpriced = call.VMCostPerHour < 0 && !quoted && !call.CacheHit
 	if cost.actual == 0 && cost.list == 0 {
 		cost.estimated = resourceHoursEstimate(call, now)
 	}

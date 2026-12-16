@@ -71,3 +71,25 @@ func TestStoreKeepsWhatWasReadAcrossOpens(t *testing.T) {
 		t.Errorf("synced at %v, want %v", at, later)
 	}
 }
+
+// A database that could not be opened is tried again on the next call, not
+// kept failing for the life of the process.
+func TestStoreRetriesAFailedOpen(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "home")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &store{path: filepath.Join(blocker, "pricing.db")} // a file where the folder should be
+	defer func() { _ = s.close() }()
+	if _, err := s.open(); err == nil {
+		t.Fatal("the database cannot be created under a file")
+	}
+
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.open(); err != nil {
+		t.Errorf("the cause is gone, yet the open still fails: %v", err)
+	}
+}

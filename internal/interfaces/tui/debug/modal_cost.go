@@ -26,6 +26,7 @@ func (m Model) openCostModal() (tea.Model, tea.Cmd) {
 		m.retryExpanded(m.metadata.ID)
 		cmd = m.requestExpanded(m.metadata.ID)
 	}
+	cmd = tea.Batch(cmd, m.retryPrices())
 
 	m.costViewport.SetContent(m.buildCostContent())
 	return m, cmd

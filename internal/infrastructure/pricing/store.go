@@ -24,9 +24,8 @@ const timeLayout = time.RFC3339Nano
 type store struct {
 	path string
 
-	once sync.Once
-	db   *sql.DB
-	err  error
+	mu sync.Mutex
+	db *sql.DB
 }
 
 // DefaultPath is the pricing database location under the user's home.
@@ -39,31 +38,37 @@ func DefaultPath() (string, error) {
 }
 
 // open opens the database on first use, so a run that needs no price never
-// creates the file.
+// creates the file. A failure is not kept: the next call tries again.
 func (s *store) open() (*sql.DB, error) {
-	s.once.Do(func() {
-		path := s.path
-		if path == "" {
-			path, s.err = DefaultPath()
-			if s.err != nil {
-				return
-			}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db != nil {
+		return s.db, nil
+	}
+	path := s.path
+	if path == "" {
+		var err error
+		if path, err = DefaultPath(); err != nil {
+			return nil, err
 		}
-		db, err := sqlitedb.Open(context.Background(), path, schema())
-		if err != nil {
-			s.err = fmt.Errorf("pricing: %w", err)
-			return
-		}
-		s.db = db
-	})
-	return s.db, s.err
+	}
+	db, err := sqlitedb.Open(context.Background(), path, schema())
+	if err != nil {
+		return nil, fmt.Errorf("pricing: %w", err)
+	}
+	s.db = db
+	return db, nil
 }
 
 func (s *store) close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.db == nil {
 		return nil
 	}
-	return s.db.Close()
+	err := s.db.Close()
+	s.db = nil
+	return err
 }
 
 // machineType returns the kept shape of a machine type, if there is one.

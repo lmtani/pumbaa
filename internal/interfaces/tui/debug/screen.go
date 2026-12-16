@@ -46,11 +46,15 @@ func (m *Model) Suspend() {
 // screen on top (the resolver memoizes, so this is cheap). The fetches of
 // expanded metadata are forgotten for the same reason, so the timeline and the
 // cost breakdown ask again when opened, and so are the subworkflow fetches and
-// the jump waiting for one.
+// the jump waiting for one, and Cromwell's total is asked for again.
 func (m *Model) Reactivate() tea.Cmd {
 	m.lineage.forgetPending()
 	m.forgetSubWorkflowFetches()
 	cmds := []tea.Cmd{m.ResumeCmd(), m.ensureSelectedLineage(), m.forgetExpandedFetches()}
+
+	// Cromwell's total may have answered the screen on top as well, and its
+	// problems are what starts the estimate.
+	cmds = append(cmds, m.fetchTotalCost())
 
 	// A price lookup answered while parked went to the screen on top; the
 	// pricer kept what it read, so asking again is cheap.

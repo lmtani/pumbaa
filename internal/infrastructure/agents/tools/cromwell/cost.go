@@ -110,12 +110,20 @@ func (h *CostHandler) Handle(ctx context.Context, input types.Input) (types.Outp
 			data["api_currency"] = api.Currency
 		}
 		if len(api.Problems) > 0 {
-			data["api_cost_problems"] = api.Problems
+			// Cromwell lists one problem per attempt it could not price: a
+			// large scatter would fill the context with near-copies.
+			data["api_cost_problems"] = api.Problems[:min(len(api.Problems), maxCostProblems)]
+			if len(api.Problems) > maxCostProblems {
+				data["api_cost_problem_count"] = len(api.Problems)
+			}
 		}
 	}
 
 	return types.NewSuccessOutput(action, data), nil
 }
+
+// maxCostProblems is how many of the server's cost problems are passed on.
+const maxCostProblems = 5
 
 func round1(v float64) float64 { return math.Round(v*10) / 10 }
 func round2(v float64) float64 { return math.Round(v*100) / 100 }

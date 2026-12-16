@@ -10,9 +10,11 @@ import (
 )
 
 // countingPricer prices every machine at $0.85/h, $0.56 of it the built-in
-// GPU, and records what it was asked each time.
+// GPU, and records what it was asked each time. A machine type in miss is
+// not priced, for the reason given.
 type countingPricer struct {
 	asked []workflow.PricingNeeds
+	miss  map[string]string
 }
 
 func (p *countingPricer) PriceVMs(_ context.Context, needs workflow.PricingNeeds) *workflow.PriceList {
@@ -20,6 +22,10 @@ func (p *countingPricer) PriceVMs(_ context.Context, needs workflow.PricingNeeds
 	list := workflow.NewPriceList()
 	list.AsOf = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	for _, m := range needs.Machines {
+		if why, ok := p.miss[m.Type]; ok {
+			list.MissMachine(m, why)
+			continue
+		}
 		list.SetMachine(m, workflow.MachineRate{PerHour: 0.85, GPUPerHour: 0.56, BuiltInGPUs: 1})
 	}
 	for _, g := range needs.GPUs {
@@ -66,7 +72,7 @@ func TestCostModalShowsTheListPriceNextToCromwells(t *testing.T) {
 
 	// Before the prices arrive the task is still a resource-hours guess, and
 	// the modal says a lookup is under way.
-	updated, _ := m.Update(costLoadedMsg{cost: workflow.ServerCost{
+	updated, _ := m.Update(costLoadedMsg{workflowID: "gpu", cost: workflow.ServerCost{
 		Problems: []string{"Couldn't find valid vmCostPerHour for GPU.Variants.-1.1"}}})
 	m = pressKey(t, updated.(Model), "$")
 	before := m.buildCostContent()
@@ -221,7 +227,10 @@ func nestedGPUFixture() (*WorkflowMetadata, *fakeFetcher) {
 	return root(nil), &fakeFetcher{expanded: map[string]*WorkflowMetadata{"sub": sub, "main": root(sub)}}
 }
 
-var couldNotPrice = workflow.ServerCost{Total: 0.50, Problems: []string{"Couldn't find valid vmCostPerHour for Sub.Variants.-1.1"}}
+// couldNotPrice is Cromwell's answer for it: a total of zero and the problem,
+// not an error.
+var couldNotPrice = costLoadedMsg{workflowID: "main", cost: workflow.ServerCost{
+	Problems: []string{"Couldn't find valid vmCostPerHour for Sub.Variants.-1.1"}}}
 
 // The GPU task is inside a subworkflow the screen does not load on opening,
 // so nothing asked for its price and the header showed Cromwell's short total
@@ -232,12 +241,12 @@ func TestHeaderGetsTheEstimateWithoutOpeningTheBreakdown(t *testing.T) {
 	pricer := &countingPricer{}
 	m := pricingModel(t, root, fetcher, pricer)
 
-	updated, cmd := m.Update(costLoadedMsg{cost: couldNotPrice})
+	updated, cmd := m.Update(couldNotPrice)
 	m = updated.(Model)
 	if cmd == nil {
 		t.Fatal("Cromwell could not price a call the root does not hold: the subworkflows should be fetched")
 	}
-	if header := m.renderHeader(); !strings.Contains(header, "$0.5000 ⚠") || strings.Contains(header, "≈$") {
+	if header := m.renderHeader(); !strings.Contains(header, "$— ⚠") || strings.Contains(header, "≈$") {
 		t.Errorf("until the estimate arrives the header should flag Cromwell's total as short:\n%s", header)
 	}
 
@@ -264,7 +273,7 @@ func TestSubworkflowsAreNotFetchedForTheEstimateWhenThereIsNoNeed(t *testing.T) 
 	// Cromwell priced everything: nothing says the estimate would differ.
 	root, fetcher := nestedGPUFixture()
 	m := pricingModel(t, root, fetcher, &countingPricer{})
-	if _, cmd := m.Update(costLoadedMsg{cost: workflow.ServerCost{Total: 0.50}}); cmd != nil {
+	if _, cmd := m.Update(costLoadedMsg{workflowID: "main", cost: workflow.ServerCost{Total: 0.50}}); cmd != nil {
 		t.Error("no problem reported: the subworkflows should not be fetched on opening")
 	}
 
@@ -272,17 +281,17 @@ func TestSubworkflowsAreNotFetchedForTheEstimateWhenThereIsNoNeed(t *testing.T) 
 	// be downloaded again every time.
 	m = pricingModel(t, root, fetcher, &countingPricer{})
 	m.watchActive = true
-	if _, cmd := m.Update(costLoadedMsg{cost: couldNotPrice}); cmd != nil {
+	if _, cmd := m.Update(couldNotPrice); cmd != nil {
 		t.Error("while watching the subworkflows should be left for the breakdown to fetch")
 	}
 
 	// No pricer: there would be no estimate to show for it.
 	m = pricingModel(t, root, fetcher, nil)
-	updated, cmd := m.Update(costLoadedMsg{cost: couldNotPrice})
+	updated, cmd := m.Update(couldNotPrice)
 	if cmd != nil {
 		t.Error("without a pricer there is nothing to fetch the subworkflows for")
 	}
-	if header := updated.(Model).renderHeader(); !strings.Contains(header, "$0.5000 ⚠") {
+	if header := updated.(Model).renderHeader(); !strings.Contains(header, "$— ⚠") {
 		t.Errorf("Cromwell's total is short all the same, and the header should say so:\n%s", header)
 	}
 	if len(fetcher.fetches) != 0 {
@@ -390,7 +399,7 @@ func TestAttemptDollarsKeepsFractionsOfACent(t *testing.T) {
 func TestEstimateIsAskedForAgainAfterTheScreenWasParked(t *testing.T) {
 	root, fetcher := nestedGPUFixture()
 	m := pricingModel(t, root, fetcher, &countingPricer{})
-	updated, lost := m.Update(costLoadedMsg{cost: couldNotPrice})
+	updated, lost := m.Update(couldNotPrice)
 	m = updated.(Model)
 	if lost == nil {
 		t.Fatal("the subworkflows should be on their way")
@@ -401,5 +410,94 @@ func TestEstimateIsAskedForAgainAfterTheScreenWasParked(t *testing.T) {
 
 	if header := m.renderHeader(); !strings.Contains(header, "≈$2.2000") {
 		t.Errorf("back on top the header should get its estimate, fetches = %v:\n%s", fetcher.fetches, header)
+	}
+}
+
+// An estimate that leaves part of the run out is flagged: it is a floor, not
+// the run's cost.
+func TestHeaderFlagsAnEstimateThatLeavesPartOfTheRunOut(t *testing.T) {
+	shared := gpuCall("GPU.Small")
+	shared.MachineType, shared.GPUType, shared.GPUCount = "e2-medium", "", 0
+	wf := &WorkflowMetadata{ID: "gpu", Name: "GPU", Status: workflow.StatusSucceeded, Start: at(0), End: at(120),
+		Calls: map[string][]workflow.Call{"GPU.Variants": {gpuCall("GPU.Variants")}, "GPU.Small": {shared}}}
+	pricer := &countingPricer{miss: map[string]string{"e2-medium": "e2-medium shares its cores"}}
+	m := pricingModel(t, wf, &fakeFetcher{}, pricer)
+
+	m = settle(m, m.priceCmd(m.metadata))
+
+	if header := m.renderHeader(); !strings.Contains(header, "≈$1.7000 ⚠") {
+		t.Errorf("the estimate leaves e2-medium out and should say so:\n%s", header)
+	}
+
+	// Once everything is priced the flag goes.
+	full := pricingModel(t, &WorkflowMetadata{ID: "gpu", Name: "GPU", Status: workflow.StatusSucceeded, Start: at(0), End: at(120),
+		Calls: map[string][]workflow.Call{"GPU.Variants": {gpuCall("GPU.Variants")}}}, &fakeFetcher{}, &countingPricer{})
+	full = settle(full, full.priceCmd(full.metadata))
+	if header := full.renderHeader(); !strings.Contains(header, "≈$1.7000") || strings.Contains(header, "⚠") {
+		t.Errorf("a complete estimate is not flagged:\n%s", header)
+	}
+}
+
+// A lookup that failed (no credentials yet, a network error) is asked again
+// when the breakdown is opened, as the subworkflows are: it used to stick for
+// the life of the screen.
+func TestOpeningTheBreakdownRetriesWhatCouldNotBePriced(t *testing.T) {
+	wf := &WorkflowMetadata{ID: "gpu", Name: "GPU", Status: workflow.StatusSucceeded, Start: at(0), End: at(120),
+		Calls: map[string][]workflow.Call{"GPU.Variants": {gpuCall("GPU.Variants")}}}
+	pricer := &countingPricer{miss: map[string]string{"g2-standard-8": "no Google credentials"}}
+	m := pricingModel(t, wf, &fakeFetcher{}, pricer)
+	m = settle(m, m.priceCmd(m.metadata))
+	if strings.Contains(m.renderHeader(), "≈$") {
+		t.Fatal("nothing could be priced yet")
+	}
+
+	pricer.miss = nil // the user logs in
+	m = pressKey(t, m, "$")
+
+	if len(pricer.asked) != 2 {
+		t.Errorf("pricer asked %d times, want again on opening the breakdown", len(pricer.asked))
+	}
+	if !strings.Contains(m.renderHeader(), "≈$1.7000") || !strings.Contains(m.buildCostContent(), "Pumbaa estimate:") {
+		t.Errorf("the second lookup should have priced it:\n%s\n%s", m.renderHeader(), m.buildCostContent())
+	}
+
+	// Nothing left to retry: reopening asks nothing.
+	m = pressKey(t, escape(m), "$")
+	if len(pricer.asked) != 2 {
+		t.Errorf("reopening with nothing missing asked the pricer again (%d times)", len(pricer.asked))
+	}
+}
+
+// Async messages go to the debug screen on top: another run's /cost answer is
+// not this one's, and a failed one does not wipe what was known.
+func TestCostAnswersAreMatchedToTheirWorkflow(t *testing.T) {
+	root, fetcher := nestedGPUFixture()
+	m := pricingModel(t, root, fetcher, &countingPricer{})
+
+	updated, cmd := m.Update(costLoadedMsg{workflowID: "someone-else", cost: workflow.ServerCost{Total: 7, Problems: []string{"x"}}})
+	m = updated.(Model)
+	if cmd != nil || m.totalCost != 0 || len(m.costProblems) != 0 {
+		t.Errorf("another run's answer was taken: total %v, problems %v, cmd %v", m.totalCost, m.costProblems, cmd != nil)
+	}
+
+	updated, _ = m.Update(costLoadedMsg{workflowID: "main", cost: workflow.ServerCost{Total: 0.5}})
+	updated, _ = updated.(Model).Update(costLoadedMsg{workflowID: "main", err: workflow.ErrConnectionFailed})
+	if m = updated.(Model); m.totalCost != 0.5 {
+		t.Errorf("a failed refresh wiped the total: %v", m.totalCost)
+	}
+}
+
+// A screen parked before /cost answered got nothing: back on top it asks
+// again, and the problems it reports start the estimate.
+func TestAParkedScreenAsksForCromwellsTotalAgain(t *testing.T) {
+	root, fetcher := nestedGPUFixture()
+	fetcher.cost = couldNotPrice.cost
+	m := pricingModel(t, root, fetcher, &countingPricer{})
+	m.Suspend() // /cost answered the screen on top
+
+	m = settle(m, m.Reactivate())
+
+	if header := m.renderHeader(); !strings.Contains(header, "$—") || !strings.Contains(header, "≈$2.2000") {
+		t.Errorf("back on top the header should have Cromwell's answer and the estimate:\n%s", header)
 	}
 }

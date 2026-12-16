@@ -150,6 +150,21 @@ func (p *PriceList) Gaps() []PricingGap {
 	return gaps
 }
 
+// WithoutGaps returns the list without what it could not price, so that the
+// next lookup asks for it again: a failure (no credentials yet, a network
+// error, a timeout) should not stick for as long as the list is kept. Nil
+// stays nil.
+func (p *PriceList) WithoutGaps() *PriceList {
+	if p == nil || len(p.gaps) == 0 {
+		return p
+	}
+	out := NewPriceList()
+	out.AsOf = p.AsOf
+	maps.Copy(out.machines, p.machines)
+	maps.Copy(out.gpus, p.gpus)
+	return out
+}
+
 // Merged returns a list with everything in p and in other; where both speak
 // of the same spec, other wins. Either may be nil.
 func (p *PriceList) Merged(other *PriceList) *PriceList {

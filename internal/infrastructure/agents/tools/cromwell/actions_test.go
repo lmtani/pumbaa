@@ -3,6 +3,7 @@ package cromwell
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -368,5 +369,32 @@ func TestTailLines(t *testing.T) {
 	tail, total = tailLines("", 5)
 	if tail != "" || total != 0 {
 		t.Errorf("empty content should be 0 lines, got %q/%d", tail, total)
+	}
+}
+
+// Cromwell names one problem per attempt it could not price: a large scatter
+// would fill the model's context with near-copies.
+func TestCostCapsTheServersProblems(t *testing.T) {
+	s, e := time.Date(2026, 7, 6, 6, 0, 0, 0, time.UTC), time.Date(2026, 7, 6, 8, 0, 0, 0, time.UTC)
+	wf := &workflow.Workflow{Status: workflow.StatusSucceeded, Calls: map[string][]workflow.Call{
+		"WF.Priced": {{Name: "WF.Priced", ShardIndex: -1, Attempt: 1, Status: workflow.StatusSucceeded,
+			Start: s, End: e, VMCostPerHour: 0.5}},
+	}}
+	problems := make([]string, 3000)
+	for i := range problems {
+		problems[i] = fmt.Sprintf("Couldn't find valid vmCostPerHour for WF.Variants.%d.1", i)
+	}
+	h := NewCostHandler(&stubFetcher{wf: wf, apiProblems: problems}, nil)
+
+	out, err := h.Handle(context.Background(), types.Input{Action: "cost", WorkflowID: "wf-1"})
+	if err != nil || !out.Success {
+		t.Fatalf("Handle failed: err=%v out=%+v", err, out)
+	}
+	data := out.Data.(map[string]any)
+	if got, ok := data["api_cost_problems"].([]string); !ok || len(got) != maxCostProblems || got[0] != problems[0] {
+		t.Errorf("api_cost_problems = %d entries, want the first %d", len(got), maxCostProblems)
+	}
+	if data["api_cost_problem_count"] != 3000 {
+		t.Errorf("api_cost_problem_count = %v, want 3000", data["api_cost_problem_count"])
 	}
 }
