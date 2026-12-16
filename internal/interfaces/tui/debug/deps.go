@@ -2,6 +2,7 @@ package debug
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,9 +103,24 @@ func selectionScopes(node *TreeNode) []string {
 	return out
 }
 
-func withinAny(key string, scopes []string) bool {
+// scopeSet answers whether a key lies within any of a selection's scopes in
+// time that grows with the key's depth, not with the number of scopes: a
+// scatter of thousands of shards is that many scopes, and every execution of
+// the run is asked about.
+type scopeSet map[string]bool
+
+func newScopeSet(scopes []string) scopeSet {
+	set := make(scopeSet, len(scopes))
 	for _, s := range scopes {
-		if workflow.KeyWithin(key, s) {
+		set[s] = true
+	}
+	return set
+}
+
+// holds reports whether key is one of the scopes or lies under one.
+func (s scopeSet) holds(key string) bool {
+	for k := key; k != ""; k = parentScope(k) {
+		if s[k] {
 			return true
 		}
 	}
@@ -118,18 +134,19 @@ func (m Model) relationsOf(node *TreeNode) (up, down map[string]bool) {
 	if m.deps == nil || len(scopes) == 0 {
 		return nil, nil
 	}
+	within := newScopeSet(scopes)
 	up, down = make(map[string]bool), make(map[string]bool)
 	for key, e := range m.deps.Executions {
-		if !withinAny(key, scopes) {
+		if !within.holds(key) {
 			continue
 		}
 		for _, u := range e.Upstream {
-			if !withinAny(u, scopes) {
+			if !within.holds(u) {
 				up[u] = true
 			}
 		}
 		for _, d := range e.Downstream {
-			if !withinAny(d, scopes) {
+			if !within.holds(d) {
 				down[d] = true
 			}
 		}
@@ -140,14 +157,37 @@ func (m Model) relationsOf(node *TreeNode) (up, down map[string]bool) {
 // depMark counts the selected node's relatives under a tree node.
 type depMark struct{ up, down int }
 
+// depMarkMemo keeps the marks last computed and what they were computed for.
+// The tree is drawn on every frame, spinner ticks included, and the marks only
+// change with the selection or the graph; walking the whole graph per frame
+// froze the screen on a large scatter.
+type depMarkMemo struct {
+	selected *TreeNode
+	graph    *workflow.DependencyGraph
+	marks    map[*TreeNode]depMark
+}
+
 // dependencyMarks places the selected node's relatives in the tree: each one
 // counts for its node and every ancestor, so a collapsed group still says it
-// hides some. The selection and its ancestors carry none.
+// hides some. The selection and its ancestors carry none. The result is kept
+// until the selection or the graph changes (a rebuilt tree comes with a
+// rebuilt graph, see refreshDependencies).
 func (m Model) dependencyMarks() map[*TreeNode]depMark {
 	if m.cursor >= len(m.nodes) {
 		return nil
 	}
 	selected := m.nodes[m.cursor]
+	memo := m.depMarks
+	if memo == nil {
+		return m.computeDependencyMarks(selected)
+	}
+	if memo.selected != selected || memo.graph != m.deps {
+		*memo = depMarkMemo{selected: selected, graph: m.deps, marks: m.computeDependencyMarks(selected)}
+	}
+	return memo.marks
+}
+
+func (m Model) computeDependencyMarks(selected *TreeNode) map[*TreeNode]depMark {
 	up, down := m.relationsOf(selected)
 	if len(up)+len(down) == 0 {
 		return nil
@@ -384,6 +424,13 @@ type depJump struct {
 	from       string
 	scopes     []string
 	everything bool
+	// waiting is the ID of the subworkflow run whose metadata the jump waits
+	// for. Only that answer resumes it, and only that failure cancels it.
+	waiting string
+	// tried holds the subworkflow runs already loaded for this jump. One that
+	// is still not in the tree after its own answer will not get there by
+	// asking again.
+	tried []string
 }
 
 // jumpUpstream moves the cursor along the dependency graph: from an execution
@@ -430,7 +477,7 @@ func (m Model) resolveJump(j depJump) (*workflow.Execution, string) {
 
 // followJump selects where j lands. When that is a subworkflow the tree has
 // not loaded — or a task inside one — it is selected and loaded, and the jump
-// is resolved again when it arrives (see subWorkflowLoadedMsg).
+// is resolved again when it arrives (see resumeJump).
 func (m *Model) followJump(j depJump) tea.Cmd {
 	m.depJump = nil
 	target, why := m.resolveJump(j)
@@ -457,9 +504,80 @@ func (m *Model) followJump(j depJump) tea.Cmd {
 		}
 		return nil
 	}
+	if slices.Contains(j.tried, node.SubWorkflowID) {
+		m.setStatusMessage("Could not load the tasks of " + node.Name)
+		return getClearStatusCmd()
+	}
+	j.waiting = node.SubWorkflowID
+	j.tried = append(slices.Clone(j.tried), node.SubWorkflowID)
 	m.depJump = &j
 	m.setStatusMessage("Loading " + node.Name + "...")
-	return m.fetchSubWorkflowMetadata(node)
+	// nil when that fetch is already on its way: the jump waits for its answer.
+	return m.loadSubWorkflow(node)
+}
+
+// resumeJump takes the pending jump up again once the subworkflow it was
+// waiting for has answered. The answer of any other fetch leaves it alone.
+func (m *Model) resumeJump(workflowID string) tea.Cmd {
+	j := m.depJump
+	if j == nil || workflowID == "" || j.waiting != workflowID {
+		return nil
+	}
+	m.statusMessage = "" // the "Loading..." of the jump being resumed
+	next := *j
+	next.waiting = ""
+	return m.followJump(next)
+}
+
+// cancelJump drops the pending jump when the fetch it was waiting for failed.
+func (m *Model) cancelJump(workflowID string) {
+	if m.depJump != nil && m.depJump.waiting == workflowID {
+		m.depJump = nil
+	}
+}
+
+// loadSubWorkflow starts fetching a subworkflow's metadata into its tree node,
+// unless that fetch is already on its way.
+func (m *Model) loadSubWorkflow(node *TreeNode) tea.Cmd {
+	if m.subLoading[node.SubWorkflowID] {
+		return nil
+	}
+	cmd := m.fetchSubWorkflowMetadata(node)
+	if cmd != nil {
+		if m.subLoading == nil {
+			m.subLoading = make(map[string]bool)
+		}
+		m.subLoading[node.SubWorkflowID] = true
+	}
+	return cmd
+}
+
+// subWorkflowNode finds the tree node a fetched subworkflow belongs to. The
+// run's own ID decides when the answer carries it: a call's name repeats in
+// every shard of an enclosing scatter, and an answer filed by name alone ends
+// up in the first shard's node, whichever shard asked.
+func (m Model) subWorkflowNode(nodeID, workflowID string) *TreeNode {
+	if m.tree == nil {
+		return nil
+	}
+	if workflowID == "" {
+		return m.findNodeByID(m.tree, nodeID)
+	}
+	for _, n := range flattenTree(m.tree) {
+		if n.SubWorkflowID == workflowID {
+			return n
+		}
+	}
+	return nil
+}
+
+// forgetSubWorkflowFetches gives up on the subworkflow fetches in flight and
+// on the jump waiting for one: their answers went to the screen that covered
+// this one. Kept, the jump would move the cursor on some later, unrelated
+// load, and the subworkflow could never be asked for again.
+func (m *Model) forgetSubWorkflowFetches() {
+	m.subLoading = nil
+	m.depJump = nil
 }
 
 // selectTreeNode expands node's ancestors and moves the cursor to it. It
