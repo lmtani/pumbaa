@@ -13,21 +13,27 @@ import (
 // breakdown, the timeline and the task dependencies — so opening one after
 // the other does not download the run again. A watch refresh drops it.
 type expandedCache struct {
-	byID    map[string]*WorkflowMetadata // fetched, by workflow ID
-	loading map[string]bool              // in flight
-	failed  map[string]string            // error of the last attempt
+	byID map[string]*WorkflowMetadata // fetched, by workflow ID
+	// loading holds the request in flight for each workflow, by its number.
+	// Only that request's answer is taken: one given up on (the screen was
+	// parked) can still answer after the workflow was asked for again, and
+	// would otherwise pass for the new request's answer.
+	loading  map[string]int
+	requests int               // requests made so far; the last one's number
+	failed   map[string]string // error of the last attempt
 }
 
 // expandedLoadedMsg carries the expanded metadata of a workflow, or why it
-// could not be fetched.
+// could not be fetched, for the request numbered request.
 type expandedLoadedMsg struct {
 	workflowID string
+	request    int
 	metadata   *WorkflowMetadata
 	err        error
 }
 
 func (c expandedCache) get(id string) *WorkflowMetadata { return c.byID[id] }
-func (c expandedCache) isLoading(id string) bool        { return c.loading[id] }
+func (c expandedCache) isLoading(id string) bool        { return c.loading[id] != 0 }
 func (c expandedCache) failure(id string) string        { return c.failed[id] }
 
 // requestExpanded starts fetching a workflow's expanded metadata unless it is
@@ -35,25 +41,27 @@ func (c expandedCache) failure(id string) string        { return c.failed[id] }
 // asks again each time it is opened, not each time it redraws.
 func (m *Model) requestExpanded(workflowID string) tea.Cmd {
 	c := &m.expanded
-	if m.fetcher == nil || workflowID == "" || c.byID[workflowID] != nil || c.loading[workflowID] || c.failed[workflowID] != "" {
+	if m.fetcher == nil || workflowID == "" || c.byID[workflowID] != nil || c.isLoading(workflowID) || c.failed[workflowID] != "" {
 		return nil
 	}
 	if c.loading == nil {
-		c.loading = make(map[string]bool)
+		c.loading = make(map[string]int)
 	}
-	c.loading[workflowID] = true
+	c.requests++
+	request := c.requests
+	c.loading[workflowID] = request
 
 	fetcher := m.fetcher
 	return func() tea.Msg {
 		data, err := fetcher.GetRawMetadataWithOptions(context.Background(), workflowID, true)
 		if err != nil {
-			return expandedLoadedMsg{workflowID: workflowID, err: err}
+			return expandedLoadedMsg{workflowID: workflowID, request: request, err: err}
 		}
 		wf, err := fetcher.ParseMetadata(data)
 		if err != nil {
-			return expandedLoadedMsg{workflowID: workflowID, err: err}
+			return expandedLoadedMsg{workflowID: workflowID, request: request, err: err}
 		}
-		return expandedLoadedMsg{workflowID: workflowID, metadata: wf}
+		return expandedLoadedMsg{workflowID: workflowID, request: request, metadata: wf}
 	}
 }
 
@@ -68,10 +76,12 @@ func (m *Model) retryExpanded(workflowID string) {
 func (m Model) handleExpandedLoaded(msg expandedLoadedMsg) (tea.Model, tea.Cmd) {
 	c := &m.expanded
 	// Async messages go to whichever debug screen is on top, so an answer this
-	// screen is not waiting for was asked by another one (or by a fetch that
-	// forgetExpandedFetches gave up on): it describes a run this screen does
-	// not show.
-	if !c.loading[msg.workflowID] {
+	// screen is not waiting for was asked by another one and describes a run
+	// this screen does not show. One from a fetch forgetExpandedFetches gave
+	// up on is not waited for either, even when the same workflow has been
+	// asked for again since: taken for the new request's answer, its failure
+	// would stick while the real answer was dropped as unexpected.
+	if msg.request == 0 || c.loading[msg.workflowID] != msg.request {
 		return m, nil
 	}
 	delete(c.loading, msg.workflowID)
@@ -110,7 +120,7 @@ func (m Model) handleExpandedLoaded(msg expandedLoadedMsg) (tea.Model, tea.Cmd) 
 // snapshot of a workflow being watched. A fetch in flight stays expected: its
 // answer is about to come, and is no older than what was dropped.
 func (m *Model) resetExpanded() {
-	m.expanded = expandedCache{loading: m.expanded.loading}
+	m.expanded = expandedCache{loading: m.expanded.loading, requests: m.expanded.requests}
 }
 
 // forgetExpandedFetches gives up on the fetches in flight: their answers went

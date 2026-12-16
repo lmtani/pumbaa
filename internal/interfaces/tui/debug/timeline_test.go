@@ -522,6 +522,39 @@ func TestCostAsksAgainAfterTheScreenWasParked(t *testing.T) {
 	}
 }
 
+// A fetch given up on can still answer, after the same workflow was asked for
+// again. Taken for the new request's answer, its failure stuck and the real
+// answer was dropped as unexpected.
+func TestALateAnswerOfAForgottenFetchIsNotTheNewOnes(t *testing.T) {
+	root, fetcher := timelineFixture()
+	m := timelineTestModel(t, root, fetcher, 140, 40)
+	m, forgotten := openTimeline(t, m, m.tree)
+	served := fetcher.expanded
+	fetcher.expanded = nil // the first fetch fails (a proxy timeout, say)...
+	late := forgotten()
+	fetcher.expanded = served // ...and the server is fine by the second
+	m.activeModal = ModalNone
+
+	m.Suspend() // parked while the first fetch was in flight
+	_ = m.Reactivate()
+	m, again := openTimeline(t, m, m.tree)
+	if again == nil {
+		t.Fatal("back on the screen the timeline should fetch again")
+	}
+
+	updated, _ := m.Update(late) // the forgotten fetch answers first
+	m = updated.(Model)
+	if m.expanded.failure("root") != "" || !m.expanded.isLoading("root") {
+		t.Errorf("the forgotten fetch's failure is not the new request's: failure %q, loading %v",
+			m.expanded.failure("root"), m.expanded.isLoading("root"))
+	}
+
+	m = deliver(t, m, again)
+	if text := timelineText(m); !strings.Contains(text, "Align") || strings.Contains(text, "Could not load") {
+		t.Errorf("the new request's answer should be drawn:\n%s", text)
+	}
+}
+
 // A watch refresh drops what was fetched, not what is still on its way.
 func TestTimelineTakesTheAnswerInFlightAtAWatchRefresh(t *testing.T) {
 	root, fetcher := timelineFixture()
