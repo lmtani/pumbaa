@@ -49,6 +49,10 @@ func (m Model) renderTree() string {
 	return style.Render(sb.String())
 }
 
+// minTreeNameWidth is the room a node's name keeps before the relatives'
+// badge is dropped to make it.
+const minTreeNameWidth = 4
+
 func (m Model) renderTreeNode(node *TreeNode, index int, marks map[*TreeNode]depMark) string {
 	prefix := strings.Repeat("  ", node.Depth)
 
@@ -128,7 +132,7 @@ func (m Model) renderTreeNode(node *TreeNode, index int, marks map[*TreeNode]dep
 	}
 
 	// Name with truncation (account for badges)
-	maxNameLen := m.treeWidth - node.Depth*2 - 12 - lipgloss.Width(depBadge)
+	maxNameLen := m.treeWidth - node.Depth*2 - 12
 	if cacheBadge != "" {
 		maxNameLen -= 2
 	}
@@ -138,7 +142,19 @@ func (m Model) renderTreeNode(node *TreeNode, index int, marks map[*TreeNode]dep
 	if failedBadge != "" {
 		maxNameLen -= 4 // Reserve space for badge
 	}
+	// The relatives' badge gives way before the name does: on a narrow panel
+	// it would leave no room to say which task it is about.
+	if w := lipgloss.Width(depBadge); maxNameLen-w >= minTreeNameWidth {
+		maxNameLen -= w
+	} else {
+		depBadge = ""
+	}
 	name := truncate(node.Name, maxNameLen)
+	if maxNameLen <= 3 {
+		// truncate leaves a name whole when it has no room for its ellipsis,
+		// which is when the line is surest to wrap.
+		name = common.TruncateWidth(node.Name, max(maxNameLen, 1))
+	}
 
 	// Build the node string
 	nodeStr := fmt.Sprintf("%s%s %s %s %s %s%s%s%s%s", prefix, indicator, expandIndicator, statusIcon, typeIcon, name, cacheBadge, preemptBadge, failedBadge, depBadge)
