@@ -3,20 +3,24 @@ package cromwell
 import (
 	"context"
 	"math"
+	"time"
 
 	"github.com/lmtani/pumbaa/internal/application/ports"
+	"github.com/lmtani/pumbaa/internal/domain/workflow"
 	"github.com/lmtani/pumbaa/internal/infrastructure/agents/tools/types"
 )
 
 // CostHandler handles the "cost" action: the per-task cost breakdown,
-// keeping real dollars and resource-hour estimates in separate fields.
+// keeping Cromwell's dollars, the list price and resource-hour estimates in
+// separate fields.
 type CostHandler struct {
 	fetcher ports.WorkflowMetadataFetcher
+	pricer  ports.VMPricer // optional: nil reports Cromwell's figures alone
 }
 
-// NewCostHandler creates a new CostHandler.
-func NewCostHandler(fetcher ports.WorkflowMetadataFetcher) *CostHandler {
-	return &CostHandler{fetcher: fetcher}
+// NewCostHandler creates a new CostHandler. pricer may be nil.
+func NewCostHandler(fetcher ports.WorkflowMetadataFetcher, pricer ports.VMPricer) *CostHandler {
+	return &CostHandler{fetcher: fetcher, pricer: pricer}
 }
 
 // Handle implements types.Handler.
@@ -31,7 +35,14 @@ func (h *CostHandler) Handle(ctx context.Context, input types.Input) (types.Outp
 		return types.NewErrorOutput(action, err.Error()), nil
 	}
 
-	b := wf.CalculateCostBreakdown()
+	var prices *workflow.PriceList
+	if h.pricer != nil {
+		prices = h.pricer.PriceVMs(ctx, wf.PricingNeeds())
+	}
+	b := wf.CalculateCostBreakdownWith(prices)
+	// The list price is worth a field of its own only where it says
+	// something Cromwell's figure does not.
+	listDiffers := b.ListPriceDiffers()
 
 	tasks := make([]map[string]any, 0, len(b.Tasks))
 	for _, t := range b.Tasks {
@@ -44,6 +55,12 @@ func (h *CostHandler) Handle(ctx context.Context, input types.Input) (types.Outp
 		}
 		if t.ActualCost > 0 {
 			entry["cost_usd"] = round2(t.ActualCost)
+		}
+		if listDiffers && t.ListCost > 0 {
+			entry["list_price_usd"] = round2(t.ListCost)
+			if t.GPUCost > 0 {
+				entry["gpu_usd"] = round2(t.GPUCost)
+			}
 		}
 		if t.EstimatedCost > 0 {
 			entry["estimated_resource_hours"] = round2(t.EstimatedCost)
@@ -59,7 +76,24 @@ func (h *CostHandler) Handle(ctx context.Context, input types.Input) (types.Outp
 		"status":         string(wf.Status),
 		"total_cost_usd": round2(b.ActualTotal),
 		"tasks":          tasks,
-		"note":           "running tasks accrue cost up to now; cost_usd comes from real VM rates, estimated_resource_hours is a dimensionless fallback (cpu×memGB×hours), never added to dollars",
+		"note":           "running tasks accrue cost up to now; cost_usd comes from Cromwell's VM rates (cores and memory only), estimated_resource_hours is a dimensionless fallback (cpu×memGB×hours), never added to dollars",
+	}
+	if listDiffers {
+		data["list_price_total_usd"] = round2(b.ListTotal)
+		if b.GPUTotal > 0 {
+			data["gpu_total_usd"] = round2(b.GPUTotal)
+		}
+		if !b.PricesAsOf.IsZero() {
+			data["list_prices_as_of"] = b.PricesAsOf.Format(time.DateOnly)
+		}
+		data["list_price_note"] = "list_price_usd is pumbaa's own pricing of the same VMs from the cloud's public price list: Cromwell's figure plus the GPUs it never prices and the machine types it cannot price. It is the more complete figure — prefer it, say it is an estimate at list prices, and never add it to cost_usd"
+	}
+	if len(b.PricingGaps) > 0 {
+		gaps := make([]map[string]string, 0, len(b.PricingGaps))
+		for _, gap := range b.PricingGaps {
+			gaps = append(gaps, map[string]string{"what": gap.What, "why": gap.Why})
+		}
+		data["list_price_gaps"] = gaps
 	}
 	if b.EstimatedTotal > 0 {
 		data["estimated_total_resource_hours"] = round2(b.EstimatedTotal)
@@ -68,10 +102,16 @@ func (h *CostHandler) Handle(ctx context.Context, input types.Input) (types.Outp
 		data["subworkflows_not_included"] = b.SubworkflowsPending
 	}
 
-	// The API total is authoritative when the server provides it.
-	if apiCost, currency, err := h.fetcher.GetWorkflowCost(ctx, input.WorkflowID); err == nil && apiCost > 0 {
-		data["api_total"] = round2(apiCost)
-		data["api_currency"] = currency
+	// The API total is authoritative when the server provides it, and its
+	// problems say why it may be short.
+	if api, err := h.fetcher.GetWorkflowCost(ctx, input.WorkflowID); err == nil {
+		if api.Total > 0 {
+			data["api_total"] = round2(api.Total)
+			data["api_currency"] = api.Currency
+		}
+		if len(api.Problems) > 0 {
+			data["api_cost_problems"] = api.Problems
+		}
 	}
 
 	return types.NewSuccessOutput(action, data), nil

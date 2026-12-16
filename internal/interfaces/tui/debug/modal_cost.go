@@ -38,9 +38,9 @@ func (m Model) displayCostBreakdown() *workflow.CostBreakdown {
 		return &workflow.CostBreakdown{}
 	}
 	if expanded := m.expanded.get(m.metadata.ID); expanded != nil {
-		return expanded.CalculateCostBreakdown()
+		return expanded.CalculateCostBreakdownWith(m.prices)
 	}
-	return m.metadata.CalculateCostBreakdown()
+	return m.metadata.CalculateCostBreakdownWith(m.prices)
 }
 
 func (m Model) renderCostModal() string {
@@ -87,9 +87,29 @@ func (m Model) buildCostContent() string {
 		sb.WriteString(costBadgeStyle.Render(fmt.Sprintf("$%.2f", m.totalCost)))
 		sb.WriteString("\n")
 	}
+	if len(m.costProblems) > 0 {
+		sb.WriteString(infoNoteStyle.Render(costProblemsLine(m.costProblems, m.costViewport.Width)))
+		sb.WriteString("\n")
+	}
 	if breakdown.ActualTotal > 0 {
 		sb.WriteString(mutedStyle.Render(fmt.Sprintf("Accounted here: $%.2f across %d task(s)",
 			breakdown.ActualTotal, len(breakdown.Tasks))))
+		sb.WriteString("\n")
+	}
+	showList := breakdown.ListPriceDiffers()
+	if showList {
+		sb.WriteString(labelStyle.Render("Pumbaa estimate: "))
+		sb.WriteString(costBadgeStyle.Render(fmt.Sprintf("≈$%.2f", breakdown.ListTotal)))
+		sb.WriteString(mutedStyle.Render(" " + listPriceNote(breakdown)))
+		sb.WriteString("\n")
+	}
+	for _, gap := range breakdown.PricingGaps {
+		sb.WriteString(infoNoteStyle.Render(common.Truncate(
+			fmt.Sprintf("⚠ No list price for %s: %s", gap.What, gap.Why), max(m.costViewport.Width, 40))))
+		sb.WriteString("\n")
+	}
+	if m.pricesInFlight > 0 {
+		sb.WriteString(infoNoteStyle.Render("⏳ Reading list prices for what Cromwell left unpriced..."))
 		sb.WriteString("\n")
 	}
 	if breakdown.HasEstimates() {
@@ -129,19 +149,22 @@ func (m Model) buildCostContent() string {
 	}
 
 	// Bars are scaled within each unit: dollar rows against the biggest
-	// dollar value, estimate-only rows against the biggest estimate.
-	var maxActual, maxEstimated float64
+	// dollar value, estimate-only rows against the biggest estimate. When the
+	// list price is shown, it is the dollar value the bars follow.
+	scale := costScale{showList: showList}
 	for _, t := range breakdown.Tasks {
-		if t.ActualCost > maxActual {
-			maxActual = t.ActualCost
-		}
-		if t.EstimatedCost > maxEstimated {
-			maxEstimated = t.EstimatedCost
-		}
+		scale.maxDollars = max(scale.maxDollars, scale.dollars(t))
+		scale.maxEstimated = max(scale.maxEstimated, t.EstimatedCost)
 	}
 
+	if showList {
+		// Two dollar columns need telling apart.
+		sb.WriteString(mutedStyle.Render(fmt.Sprintf("  %s  %s  %s",
+			common.PadRight("", maxNameLen), "Cromwell", "  Pumbaa")))
+		sb.WriteString("\n")
+	}
 	for _, t := range breakdown.Tasks {
-		sb.WriteString(m.formatCostRow(t, maxNameLen, maxActual, maxEstimated))
+		sb.WriteString(m.formatCostRow(t, maxNameLen, scale))
 		sb.WriteString("\n")
 	}
 
@@ -155,22 +178,51 @@ func (m Model) buildCostContent() string {
 	return sb.String()
 }
 
-func (m Model) formatCostRow(t workflow.TaskCost, maxNameLen int, maxActual, maxEstimated float64) string {
+// costScale is how the rows of one breakdown are drawn: with or without the
+// list-price column, and against which maxima their bars are scaled.
+type costScale struct {
+	showList     bool
+	maxDollars   float64
+	maxEstimated float64
+}
+
+// dollars is the dollar figure a task's bar follows.
+func (s costScale) dollars(t workflow.TaskCost) float64 {
+	if s.showList {
+		return t.ListCost
+	}
+	return t.ActualCost
+}
+
+func (m Model) formatCostRow(t workflow.TaskCost, maxNameLen int, scale costScale) string {
 	name := common.PadRight(t.Name, maxNameLen)
 
 	// A task is shown in the unit it has data for: real dollars, or the
 	// resource-hours estimate (marked with ~) when no attempt reported cost.
 	// Tasks with dollars AND an estimated remainder keep the ~ as a hint.
 	var cost string
-	value, maxValue := t.ActualCost, maxActual
+	value, maxValue := scale.dollars(t), scale.maxDollars
 	switch {
+	case scale.showList:
+		// Cromwell's figure and pumbaa's side by side; the estimate takes
+		// pumbaa's column when neither has dollars for the task.
+		cromwell := "       —"
+		if t.ActualCost > 0 {
+			cromwell = fmt.Sprintf("$%7.2f", t.ActualCost)
+		}
+		list := fmt.Sprintf("≈$%6.2f", t.ListCost)
+		if t.ListCost == 0 {
+			list = fmt.Sprintf("~%5.1frh", t.EstimatedCost)
+			value, maxValue = t.EstimatedCost, scale.maxEstimated
+		}
+		cost = cromwell + "  " + list
 	case t.ActualCost > 0 && t.EstimatedCost > 0:
 		cost = fmt.Sprintf("$%6.2f~", t.ActualCost)
 	case t.ActualCost > 0:
 		cost = fmt.Sprintf("$%6.2f ", t.ActualCost)
 	default:
 		cost = fmt.Sprintf("~%5.1frh", t.EstimatedCost)
-		value, maxValue = t.EstimatedCost, maxEstimated
+		value, maxValue = t.EstimatedCost, scale.maxEstimated
 	}
 	pct := fmt.Sprintf("%5.1f%%", t.Percent)
 
@@ -211,6 +263,29 @@ func (m Model) formatCostRow(t workflow.TaskCost, maxNameLen int, maxActual, max
 		marker, name,
 		valueStyle.Render(cost), mutedStyle.Render(pct),
 		bar, meta)
+}
+
+// costProblemsLine tells what the server could not price: the first problem
+// in its own words, and how many more there are.
+func costProblemsLine(problems []string, width int) string {
+	line := "⚠ Cromwell could not price everything: " + problems[0]
+	if len(problems) > 1 {
+		line = fmt.Sprintf("⚠ Cromwell could not price %d calls: %s (+%d more)", len(problems), problems[0], len(problems)-1)
+	}
+	return common.Truncate(line, max(width, 40))
+}
+
+// listPriceNote says what the list-price total is made of and how old its
+// prices are.
+func listPriceNote(b *workflow.CostBreakdown) string {
+	note := "at list prices"
+	if !b.PricesAsOf.IsZero() {
+		note += " of " + b.PricesAsOf.Local().Format("2006-01-02")
+	}
+	if b.GPUTotal > 0 {
+		note += fmt.Sprintf(", GPUs included ($%.2f) — Cromwell prices cores and memory only", b.GPUTotal)
+	}
+	return note
 }
 
 // costOptimizationHint points at the biggest on-demand task, the usual

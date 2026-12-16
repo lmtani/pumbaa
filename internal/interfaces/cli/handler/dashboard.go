@@ -23,6 +23,7 @@ type DashboardHandler struct {
 	compareUC     *workflowapp.CompareUseCase
 	historyUC     *workflowapp.RunHistoryUseCase
 	lineageUC     *workflowapp.CacheLineageUseCase
+	pricer        ports.VMPricer
 	updateChecker ports.UpdateChecker
 	host          func() config.HostRef
 	version       string
@@ -39,6 +40,7 @@ func NewDashboardHandler(
 	cuc *workflowapp.CompareUseCase,
 	huc *workflowapp.RunHistoryUseCase,
 	luc *workflowapp.CacheLineageUseCase,
+	pricer ports.VMPricer,
 	updateChecker ports.UpdateChecker,
 	host func() config.HostRef,
 	version string,
@@ -53,6 +55,7 @@ func NewDashboardHandler(
 		compareUC:     cuc,
 		historyUC:     huc,
 		lineageUC:     luc,
+		pricer:        pricer,
 		updateChecker: updateChecker,
 		host:          host,
 		chatDeps:      chatDeps,
@@ -128,6 +131,7 @@ func (h *DashboardHandler) createDependencies() *tui.Dependencies {
 		CompareUC:      h.compareUC,
 		HistoryUC:      h.historyUC,
 		LineageUC:      h.lineageUC,
+		Pricer:         h.pricer,
 		UpdateChecker:  h.updateChecker,
 		CurrentVersion: h.version,
 		HostLabel:      h.host().Display(),

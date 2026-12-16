@@ -16,9 +16,10 @@ import (
 // stubFetcher returns a pre-built workflow, standing in for the expanded
 // metadata fetch + parse round trip.
 type stubFetcher struct {
-	wf      *workflow.Workflow
-	apiCost float64
-	err     error
+	wf          *workflow.Workflow
+	apiCost     float64
+	apiProblems []string
+	err         error
 }
 
 func (s *stubFetcher) GetRawMetadataWithOptions(ctx context.Context, workflowID string, expand bool) ([]byte, error) {
@@ -36,11 +37,11 @@ func (s *stubFetcher) GetSubmittedInputs(context.Context, string) (string, error
 	return "", nil
 }
 
-func (s *stubFetcher) GetWorkflowCost(ctx context.Context, workflowID string) (float64, string, error) {
-	if s.apiCost == 0 {
-		return 0, "", errors.New("cost endpoint unavailable")
+func (s *stubFetcher) GetWorkflowCost(ctx context.Context, workflowID string) (workflow.ServerCost, error) {
+	if s.apiCost == 0 && len(s.apiProblems) == 0 {
+		return workflow.ServerCost{}, errors.New("cost endpoint unavailable")
 	}
-	return s.apiCost, "USD", nil
+	return workflow.ServerCost{Total: s.apiCost, Currency: "USD", Problems: s.apiProblems}, nil
 }
 
 func window(h float64) (time.Time, time.Time) {
@@ -112,7 +113,7 @@ func TestCostHandlerSeparatesUnitsAndAPITotal(t *testing.T) {
 				Start: s, End: e, CPU: "2", Memory: "4 GB"}},
 		},
 	}
-	h := NewCostHandler(&stubFetcher{wf: wf, apiCost: 1.05})
+	h := NewCostHandler(&stubFetcher{wf: wf, apiCost: 1.05}, nil)
 
 	out, err := h.Handle(context.Background(), types.Input{Action: "cost", WorkflowID: "wf-1"})
 	if err != nil || !out.Success {
@@ -135,6 +136,108 @@ func TestCostHandlerSeparatesUnitsAndAPITotal(t *testing.T) {
 	}
 	if _, hasUSD := tasks[1]["cost_usd"]; hasUSD {
 		t.Errorf("estimate-only task must not report cost_usd: %+v", tasks[1])
+	}
+}
+
+// fakePricer answers every need with fixed rates and records what it was
+// asked.
+type fakePricer struct {
+	asked workflow.PricingNeeds
+}
+
+func (f *fakePricer) PriceVMs(_ context.Context, needs workflow.PricingNeeds) *workflow.PriceList {
+	f.asked = needs
+	list := workflow.NewPriceList()
+	list.AsOf = time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	for _, m := range needs.Machines {
+		list.SetMachine(m, workflow.MachineRate{PerHour: 0.85, GPUPerHour: 0.56, BuiltInGPUs: 1})
+	}
+	for _, g := range needs.GPUs {
+		list.MissGPU(g, "not in the price list")
+	}
+	return list
+}
+
+// A machine Cromwell cannot price gets a list price of its own field, next
+// to the server's own account of what it could not do.
+func TestCostHandlerReportsTheListPriceWhereCromwellIsShort(t *testing.T) {
+	s, e := window(2)
+	wf := &workflow.Workflow{
+		Status: workflow.StatusSucceeded,
+		Calls: map[string][]workflow.Call{
+			"WF.Priced": {{Name: "WF.Priced", ShardIndex: -1, Attempt: 1, Status: workflow.StatusSucceeded,
+				Start: s, End: e, VMCostPerHour: 0.5}},
+			"WF.Variants": {{Name: "WF.Variants", ShardIndex: -1, Attempt: 1, Status: workflow.StatusSucceeded,
+				Start: s, End: e, VMStartTime: s, VMEndTime: e, VMCostPerHour: -1,
+				MachineType: "g2-standard-8", GPUType: "nvidia-l4", GPUCount: 1, Zones: "us-east1-b"}},
+		},
+	}
+	pricer := &fakePricer{}
+	problem := "Couldn't find valid vmCostPerHour for WF.Variants.-1.1"
+	h := NewCostHandler(&stubFetcher{wf: wf, apiProblems: []string{problem}}, pricer)
+
+	out, err := h.Handle(context.Background(), types.Input{Action: "cost", WorkflowID: "wf-1"})
+	if err != nil || !out.Success {
+		t.Fatalf("Handle failed: err=%v out=%+v", err, out)
+	}
+	if len(pricer.asked.Machines) != 1 || pricer.asked.Machines[0].Type != "g2-standard-8" {
+		t.Errorf("pricer asked for %+v, want the one machine Cromwell could not price", pricer.asked.Machines)
+	}
+
+	data := out.Data.(map[string]any)
+	if data["total_cost_usd"] != 1.0 {
+		t.Errorf("total_cost_usd = %v, want 1.0: Cromwell's dollars are untouched", data["total_cost_usd"])
+	}
+	if data["list_price_total_usd"] != 2.7 {
+		t.Errorf("list_price_total_usd = %v, want 2.7 (1.0 + 2h × 0.85)", data["list_price_total_usd"])
+	}
+	if data["gpu_total_usd"] != 1.12 || data["list_prices_as_of"] != "2026-12-16" {
+		t.Errorf("gpu_total_usd = %v, list_prices_as_of = %v", data["gpu_total_usd"], data["list_prices_as_of"])
+	}
+	if gaps, ok := data["list_price_gaps"].([]map[string]string); !ok || len(gaps) != 1 {
+		t.Errorf("list_price_gaps = %v, want the accelerator the pricer missed", data["list_price_gaps"])
+	}
+	if problems, ok := data["api_cost_problems"].([]string); !ok || len(problems) != 1 || problems[0] != problem {
+		t.Errorf("api_cost_problems = %v, want the server's", data["api_cost_problems"])
+	}
+
+	tasks := data["tasks"].([]map[string]any)
+	if tasks[0]["task"] != "Variants" || tasks[0]["list_price_usd"] != 1.7 {
+		t.Errorf("first task = %+v, want Variants at a list price of 1.7", tasks[0])
+	}
+	if _, hasUSD := tasks[0]["cost_usd"]; hasUSD {
+		t.Errorf("Cromwell had no dollars for Variants: %+v", tasks[0])
+	}
+	if _, estimated := tasks[0]["estimated_resource_hours"]; estimated {
+		t.Errorf("a list-priced task is not a resource-hours guess: %+v", tasks[0])
+	}
+}
+
+// When the list price has nothing to add, the answer is Cromwell's alone.
+func TestCostHandlerOmitsAListPriceThatAgrees(t *testing.T) {
+	s, e := window(2)
+	wf := &workflow.Workflow{Calls: map[string][]workflow.Call{
+		"WF.Priced": {{Name: "WF.Priced", ShardIndex: -1, Attempt: 1, Status: workflow.StatusSucceeded,
+			Start: s, End: e, VMCostPerHour: 0.5}},
+	}}
+	pricer := &fakePricer{}
+	h := NewCostHandler(&stubFetcher{wf: wf, apiCost: 1.0}, pricer)
+
+	out, err := h.Handle(context.Background(), types.Input{Action: "cost", WorkflowID: "wf-1"})
+	if err != nil || !out.Success {
+		t.Fatalf("Handle failed: err=%v out=%+v", err, out)
+	}
+	if !pricer.asked.Empty() {
+		t.Errorf("pricer asked for %+v, want nothing", pricer.asked)
+	}
+	data := out.Data.(map[string]any)
+	for _, key := range []string{"list_price_total_usd", "list_price_note", "list_price_gaps"} {
+		if _, present := data[key]; present {
+			t.Errorf("%s reported though the list price agrees with Cromwell's", key)
+		}
+	}
+	if _, present := data["tasks"].([]map[string]any)[0]["list_price_usd"]; present {
+		t.Error("list_price_usd reported though it agrees with cost_usd")
 	}
 }
 

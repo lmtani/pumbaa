@@ -64,19 +64,23 @@ type callMetadata struct {
 	SubWorkflowID     string            `json:"subWorkflowId"`
 
 	// Detailed fields
-	JobID                string               `json:"jobId"`
-	BackendStatus        string               `json:"backendStatus"`
-	VMStartTime          time.Time            `json:"vmStartTime"`
-	VMEndTime            time.Time            `json:"vmEndTime"`
-	CallRoot             string               `json:"callRoot"`
-	MonitoringLog        string               `json:"monitoringLog"`
-	DockerImageUsed      string               `json:"dockerImageUsed"`
-	CompressedDockerSize any                  `json:"compressedDockerSize"`
-	VMCostPerHour        float64              `json:"vmCostPerHour"`
-	CallCaching          *callCachingInfo     `json:"callCaching"`
-	Labels               map[string]string    `json:"labels"`
-	ExecutionEvents      []executionEventMeta `json:"executionEvents"`
-	SubWorkflowMetadata  *metadataResponse    `json:"subWorkflowMetadata"`
+	JobID                string    `json:"jobId"`
+	BackendStatus        string    `json:"backendStatus"`
+	VMStartTime          time.Time `json:"vmStartTime"`
+	VMEndTime            time.Time `json:"vmEndTime"`
+	CallRoot             string    `json:"callRoot"`
+	MonitoringLog        string    `json:"monitoringLog"`
+	DockerImageUsed      string    `json:"dockerImageUsed"`
+	CompressedDockerSize any       `json:"compressedDockerSize"`
+	VMCostPerHour        float64   `json:"vmCostPerHour"`
+	// Preemptible is whether this attempt ran on a spot VM: a boolean, absent
+	// when no VM ran (a cache hit). Not the runtime attribute of that name,
+	// which is how many attempts may.
+	Preemptible         any                  `json:"preemptible"`
+	CallCaching         *callCachingInfo     `json:"callCaching"`
+	Labels              map[string]string    `json:"labels"`
+	ExecutionEvents     []executionEventMeta `json:"executionEvents"`
+	SubWorkflowMetadata *metadataResponse    `json:"subWorkflowMetadata"`
 }
 
 // callCachingInfo contains caching information for a call.
@@ -148,6 +152,9 @@ type costResponse struct {
 	Cost     float64 `json:"cost"`
 	Status   string  `json:"status"`
 	Currency string  `json:"currency"`
+	// Errors names the calls the server could not price; the total leaves
+	// them out.
+	Errors []string `json:"errors"`
 }
 
 // healthStatusResponse represents the response from /engine/v1/status

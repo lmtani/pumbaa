@@ -309,3 +309,27 @@ func TestClient_ConnectionError(t *testing.T) {
 		t.Errorf("expected ErrConnectionFailed, got %v", err)
 	}
 }
+
+// Cromwell answers a total it could not complete with 200, a cost of zero
+// and the calls it could not price: those are part of the answer.
+func TestClient_GetWorkflowCost_KeepsWhatTheServerCouldNotPrice(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/workflows/v1/test-id/cost" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"errors":["Couldn't find valid vmCostPerHour for WF.Variants.-1.1"],
+			"id":"test-id","cost":0,"status":"Succeeded","currency":"USD"}`))
+	}))
+	defer server.Close()
+
+	cost, err := NewClient(Config{Host: server.URL}).GetWorkflowCost(context.Background(), "test-id")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cost.Total != 0 || cost.Currency != "USD" {
+		t.Errorf("cost = %+v, want a total of 0 USD", cost)
+	}
+	if len(cost.Problems) != 1 || cost.Problems[0] != "Couldn't find valid vmCostPerHour for WF.Variants.-1.1" {
+		t.Errorf("Problems = %v, want the server's one", cost.Problems)
+	}
+}

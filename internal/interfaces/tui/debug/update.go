@@ -40,7 +40,7 @@ type subWorkflowErrorMsg struct {
 type clearStatusMsg struct{}
 
 type costLoadedMsg struct {
-	totalCost float64
+	cost workflowDomain.ServerCost
 }
 
 // runNoteLoadedMsg carries the local description of this run, empty when
@@ -77,8 +77,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case costLoadedMsg:
-		m.totalCost = msg.totalCost
+		m.totalCost = msg.cost.Total
+		m.costProblems = msg.cost.Problems
+		if m.activeModal == ModalCost {
+			m.costViewport.SetContent(m.buildCostContent())
+		}
 		return m, nil
+
+	case pricesLoadedMsg:
+		return m.handlePricesLoaded(msg)
 
 	case runNoteLoadedMsg:
 		m.runNote = msg.description
@@ -112,7 +119,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatusMessage(watchStatusMessage(changes))
 			cmds = append(cmds, watchTick(m.metadata.ID))
 		}
-		cmds = append(cmds, getClearStatusCmd(), m.fetchTotalCost())
+		cmds = append(cmds, getClearStatusCmd(), m.fetchTotalCost(), m.requestPrices(m.metadata))
+		m.refreshListPrice()
 		return m, tea.Batch(cmds...)
 
 	case watchErrorMsg:

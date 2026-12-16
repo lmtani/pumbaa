@@ -18,6 +18,7 @@ import (
 	"github.com/lmtani/pumbaa/internal/infrastructure/cromwell"
 	"github.com/lmtani/pumbaa/internal/infrastructure/history"
 	"github.com/lmtani/pumbaa/internal/infrastructure/metrics"
+	"github.com/lmtani/pumbaa/internal/infrastructure/pricing"
 	"github.com/lmtani/pumbaa/internal/infrastructure/recommendation"
 	"github.com/lmtani/pumbaa/internal/infrastructure/session"
 	"github.com/lmtani/pumbaa/internal/infrastructure/storage"
@@ -49,6 +50,10 @@ type Container struct {
 	// RunHistory is the local memory of submitted runs. It opens its database
 	// lazily, so holding it costs nothing until something reads or writes.
 	RunHistory ports.RunHistory
+	// VMPricer prices VMs at the cloud's list prices, for what Cromwell's
+	// rate leaves out. Like the history it opens its database, and looks for
+	// credentials, only when something is actually priced.
+	VMPricer ports.VMPricer
 
 	// Use cases
 	SubmitUseCase                *workflow.SubmitUseCase
@@ -128,6 +133,7 @@ func New(cfg *config.Config, appVersion string) *Container {
 	// Initialize infrastructure adapters
 	c.CloudLoggingRepo = cloudlogging.NewCloudLoggingRepository()
 	c.RunHistory = history.New(cfg.HistoryDBPath)
+	c.VMPricer = pricing.New("")
 
 	// Initialize use cases
 	c.PreflightUseCase = workflow.NewPreflightUseCase(fileProvider, c.CromwellClient)
@@ -181,8 +187,8 @@ func New(cfg *config.Config, appVersion string) *Container {
 	c.InputsHandler = handler.NewInputsHandler(c.InputsUseCase, c.Presenter)
 	c.ResourceReportHandler = handler.NewResourceReportHandler(c.ResourceReportUseCase, c.Presenter)
 	c.BundleHandler = handler.NewBundleHandler(c.BundleUseCase, c.Presenter)
-	c.DebugHandler = handler.NewDebugHandler(c.CromwellClient, c.TelemetryService, c.MonitoringUseCase, fileProvider, c.BatchLogsUseCase, c.RunHistoryUseCase, c.CacheLineageUseCase, c.ChatDependencies)
-	c.DashboardHandler = handler.NewDashboardHandler(c.CromwellClient, c.TelemetryService, c.MonitoringUseCase, fileProvider, c.BatchLogsUseCase, c.CompareUseCase, c.RunHistoryUseCase, c.CacheLineageUseCase, version.NewGitHubChecker(githubRepo), c.ActiveHost, appVersion, c.ChatDependencies)
+	c.DebugHandler = handler.NewDebugHandler(c.CromwellClient, c.TelemetryService, c.MonitoringUseCase, fileProvider, c.BatchLogsUseCase, c.RunHistoryUseCase, c.CacheLineageUseCase, c.VMPricer, c.ChatDependencies)
+	c.DashboardHandler = handler.NewDashboardHandler(c.CromwellClient, c.TelemetryService, c.MonitoringUseCase, fileProvider, c.BatchLogsUseCase, c.CompareUseCase, c.RunHistoryUseCase, c.CacheLineageUseCase, c.VMPricer, version.NewGitHubChecker(githubRepo), c.ActiveHost, appVersion, c.ChatDependencies)
 	c.ChatHandler = handler.NewChatHandler(c.Config, c.TelemetryService, c.ChatDependencies, c.SessionStore)
 	c.ConfigHandler = handler.NewConfigHandler()
 	c.HistoryHandler = handler.NewHistoryHandler(c.RunHistoryUseCase, c.ExportRunUseCase, c.Presenter)
@@ -264,6 +270,7 @@ func (c *Container) ChatDependencies(rebuildWDLIndex bool, extraTools ...tool.To
 		History:      c.RunHistory,
 		Host:         c.Config,
 		Exporter:     c.ExportRunUseCase,
+		Pricer:       c.VMPricer,
 	}, extraTools...)
 	return &tui.ChatDependencies{LLM: llmModel, Tools: agentTools, SessionSvc: svc}, nil
 }

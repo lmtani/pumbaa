@@ -58,7 +58,7 @@ status, failures, logs, outputs, or runtime metadata.
   Or: workflow_id, task (optional: shard, stream=stderr|stdout, lines)
 
 - action="cost"  
-  Per-task cost breakdown, most expensive first (subworkflows included)  
+  Per-task cost breakdown, most expensive first (subworkflows included). When it carries list_price_usd, Cromwell's own figure is incomplete (a GPU it never prices, a machine type it cannot price): report the list price as the estimate and say why the two differ  
   Required: workflow_id
 
 - action="preemption"  

@@ -48,6 +48,11 @@ func (m *Model) Reactivate() tea.Cmd {
 	m.lineage.forgetPending()
 	cmds := []tea.Cmd{m.ResumeCmd(), m.ensureSelectedLineage()}
 
+	// A price lookup answered while parked went to the screen on top; the
+	// pricer kept what it read, so asking again is cheap.
+	m.pricesInFlight = 0
+	cmds = append(cmds, m.requestPrices(m.pricedWorkflow()))
+
 	if m.watchSuspended {
 		m.watchSuspended = false
 		m.watchActive = true

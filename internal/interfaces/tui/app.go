@@ -110,6 +110,7 @@ func newDebugModel(deps *Dependencies, wf *workflow.Workflow) debug.Model {
 	)
 	m.SetRunHistory(deps.HistoryUC)
 	m.SetCacheLineage(deps.LineageUC)
+	m.SetVMPricer(deps.Pricer)
 	return m
 }
 

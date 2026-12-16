@@ -420,3 +420,67 @@ func TestParseDetailedMetadata_NumericRuntimeAttributes(t *testing.T) {
 		t.Errorf("numeric preemptible not normalized, got %q", c.Preemptible)
 	}
 }
+
+// What the VM was — the machine type the task named, its accelerator and
+// whether this attempt ran on a spot VM — is what list pricing goes by.
+func TestParseDetailedMetadata_VMDetailsForPricing(t *testing.T) {
+	jsonData := `{
+		"id": "wf-gpu",
+		"calls": {
+			"WF.Variants": [{
+				"executionStatus": "Done", "shardIndex": -1, "attempt": 1,
+				"vmCostPerHour": -1.0, "preemptible": false,
+				"runtimeAttributes": {
+					"predefinedMachineType": "g2-standard-8", "gpu": "false",
+					"gpuType": "nvidia-l4", "gpuCount": "1",
+					"preemptible": "0", "zones": "us-east1-b,us-east1-c"
+				}
+			}],
+			"WF.Align": [
+				{"executionStatus": "RetryableFailure", "shardIndex": -1, "attempt": 1,
+				 "preemptible": true, "runtimeAttributes": {"gpu": "false", "preemptible": "1"}},
+				{"executionStatus": "Done", "shardIndex": -1, "attempt": 2,
+				 "preemptible": false, "runtimeAttributes": {"gpu": "false", "preemptible": "1"}}
+			],
+			"WF.Old": [
+				{"executionStatus": "Done", "shardIndex": -1, "attempt": 1,
+				 "runtimeAttributes": {"preemptible": "1", "gpuType": "nvidia-tesla-t4"}},
+				{"executionStatus": "Done", "shardIndex": -1, "attempt": 2,
+				 "runtimeAttributes": {"preemptible": "1"}}
+			]
+		}
+	}`
+	wf, err := ParseDetailedMetadata([]byte(jsonData))
+	if err != nil {
+		t.Fatalf("ParseDetailedMetadata() error = %v", err)
+	}
+
+	gpu := wf.Calls["WF.Variants"][0]
+	if gpu.MachineType != "g2-standard-8" || gpu.GPUType != "nvidia-l4" || gpu.GPUCount != 1 || gpu.RanPreemptible {
+		t.Errorf("GPU task = machine %q, gpu %q ×%d, spot %v; want g2-standard-8, nvidia-l4 ×1, on demand",
+			gpu.MachineType, gpu.GPUType, gpu.GPUCount, gpu.RanPreemptible)
+	}
+	if gpu.VMCostPerHour != -1 {
+		t.Errorf("VMCostPerHour = %v, want Cromwell's -1 kept as it is", gpu.VMCostPerHour)
+	}
+
+	// Every task carries gpu=false; only one that names an accelerator has one.
+	align := wf.Calls["WF.Align"]
+	if align[0].GPUType != "" || align[0].GPUCount != 0 || align[0].MachineType != "" {
+		t.Errorf("task without a GPU = gpu %q ×%d, machine %q; want none", align[0].GPUType, align[0].GPUCount, align[0].MachineType)
+	}
+	// Cromwell says per attempt which ran on a spot VM.
+	if !align[0].RanPreemptible || align[1].RanPreemptible {
+		t.Errorf("spot = %v, %v; want the first attempt only", align[0].RanPreemptible, align[1].RanPreemptible)
+	}
+
+	// A server that does not say falls back to the task's allowance, and an
+	// accelerator named without a count is one.
+	old := wf.Calls["WF.Old"]
+	if !old[0].RanPreemptible || old[1].RanPreemptible {
+		t.Errorf("spot by allowance = %v, %v; want the first attempt only", old[0].RanPreemptible, old[1].RanPreemptible)
+	}
+	if old[0].GPUCount != 1 {
+		t.Errorf("GPUCount = %d, want 1 for an accelerator named without a count", old[0].GPUCount)
+	}
+}

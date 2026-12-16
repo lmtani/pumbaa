@@ -3,6 +3,8 @@ package cromwell
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lmtani/pumbaa/internal/domain/workflow"
@@ -130,10 +132,24 @@ func mapCallMetadataToCall(callName string, call *callMetadata) workflow.Call {
 		if zones, ok := call.RuntimeAttributes["zones"].(string); ok {
 			c.Zones = zones
 		}
+		if machine, ok := call.RuntimeAttributes["predefinedMachineType"].(string); ok {
+			c.MachineType = machine
+		}
+		// Cromwell reports the accelerator only when the task asks for one.
+		if gpuType, ok := call.RuntimeAttributes["gpuType"].(string); ok {
+			c.GPUType = gpuType
+			// A task that names an accelerator and no count gets one.
+			c.GPUCount = 1
+			if n, ok := runtimeInt(call.RuntimeAttributes["gpuCount"]); ok {
+				c.GPUCount = n
+			}
+		}
 		if docker, ok := call.RuntimeAttributes["docker"].(string); ok {
 			c.DockerImage = docker
 		}
 	}
+
+	c.RanPreemptible = ranPreemptible(call.Preemptible, c.Preemptible, c.Attempt)
 
 	// Map call caching
 	if call.CallCaching != nil {
@@ -251,4 +267,32 @@ func parseDockerSize(v any) int64 {
 	default:
 		return 0
 	}
+}
+
+// runtimeInt reads a runtime attribute that is a whole number. Cromwell
+// reports them as strings; a number is accepted too.
+func runtimeInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case string:
+		i, err := strconv.Atoi(strings.TrimSpace(n))
+		return i, err == nil
+	case float64:
+		return int(n), true
+	}
+	return 0, false
+}
+
+// ranPreemptible tells whether an attempt ran on a spot VM. Cromwell says so
+// per attempt; when it does not, the attempts within the task's preemptible
+// allowance are the ones that did.
+func ranPreemptible(reported any, allowance string, attempt int) bool {
+	switch v := reported.(type) {
+	case bool:
+		return v
+	case string:
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
+		}
+	}
+	return attempt >= 1 && attempt <= workflow.ParseMaxPreemptible(allowance)
 }

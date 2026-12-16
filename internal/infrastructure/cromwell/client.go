@@ -464,28 +464,29 @@ func (c *Client) GetSubmittedInputs(ctx context.Context, workflowID string) (str
 	return result.SubmittedFiles.Inputs, nil
 }
 
-// GetWorkflowCost retrieves the total cost for a workflow including all subworkflows.
-func (c *Client) GetWorkflowCost(ctx context.Context, workflowID string) (float64, string, error) {
+// GetWorkflowCost retrieves the total cost for a workflow including all
+// subworkflows, along with what the server says it could not price.
+func (c *Client) GetWorkflowCost(ctx context.Context, workflowID string) (workflow.ServerCost, error) {
 	url := fmt.Sprintf("%s/api/workflows/v1/%s/cost", c.BaseURL, workflowID)
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return 0, "", err
+		return workflow.ServerCost{}, err
 	}
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return 0, "", fmt.Errorf("%w: %v", workflow.ErrConnectionFailed, err)
+		return workflow.ServerCost{}, fmt.Errorf("%w: %v", workflow.ErrConnectionFailed, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return 0, "", workflow.ErrWorkflowNotFound
+		return workflow.ServerCost{}, workflow.ErrWorkflowNotFound
 	}
 
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
-		return 0, "", workflow.APIError{
+		return workflow.ServerCost{}, workflow.APIError{
 			StatusCode: resp.StatusCode,
 			Message:    string(bodyBytes),
 		}
@@ -493,10 +494,10 @@ func (c *Client) GetWorkflowCost(ctx context.Context, workflowID string) (float6
 
 	var result costResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return 0, "", err
+		return workflow.ServerCost{}, err
 	}
 
-	return result.Cost, result.Currency, nil
+	return workflow.ServerCost{Total: result.Cost, Currency: result.Currency, Problems: result.Errors}, nil
 }
 
 // addFileField adds a file field to a multipart form.

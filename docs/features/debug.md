@@ -180,6 +180,16 @@ Press ++"$"++ to open the per-task cost breakdown modal.
 - Costs are billed on **VM lifetime** (provisioning to teardown), not just task wall-clock time
 - **Subworkflow costs are included by default** — the modal fetches expanded metadata as needed
 
+### Pumbaa's estimate, next to Cromwell's
+
+Cromwell prices a VM by its cores and memory only, and only for the machine families it knows (N1, N2, N2D). A GPU is left out of its figure without a warning, and a task on any other family (`predefinedMachineType: g2-standard-8`, an E2, a C3...) gets no price at all, which makes the run's total come back as zero.
+
+When a run has either, the modal shows a second column and a second total: **Pumbaa's estimate** at Google Cloud's list prices. It is Cromwell's own figure wherever that is complete, plus the GPUs it left out and the machines it could not price, read from the machine type itself (a `g2-standard-8` is billed for its 32 GB and its L4, whatever `memory` the task asked for). The header shows it as `≈$`. A run Cromwell priced whole looks as it always did.
+
+- It is an **estimate at list prices**: no committed-use or negotiated discounts, and no disks (Cromwell's figure has none either, so the two stay comparable). The billing export is the authority.
+- Only a machine type the task names can be priced. When the task names none, Cromwell sizes a custom machine and does not record which; such a task Cromwell could not price stays in resource-hours (`~`).
+- Prices are read with your Google credentials (the ones used for `gs://` files) and kept in `~/.pumbaa/pricing.db`: the price list is downloaded once, about ten seconds, and reused for 30 days; a machine type is looked up once. The modal says how old the prices are, and what it could not price and why.
+
 !!! tip "Where is my money going?"
     Combine the cost modal with the timeline (++4++) and resource efficiency (++5++) views: the most expensive tasks are usually the best candidates for right-sizing.
 

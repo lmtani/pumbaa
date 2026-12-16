@@ -249,8 +249,8 @@ func (f *fakeFetcher) ParseMetadata(data []byte) (*workflow.Workflow, error) {
 
 func (f *fakeFetcher) GetSubmittedInputs(context.Context, string) (string, error) { return "", nil }
 
-func (f *fakeFetcher) GetWorkflowCost(context.Context, string) (float64, string, error) {
-	return 0, "", nil
+func (f *fakeFetcher) GetWorkflowCost(context.Context, string) (workflow.ServerCost, error) {
+	return workflow.ServerCost{}, nil
 }
 
 // timelineFixture is a root whose only call is a subworkflow the tree has not

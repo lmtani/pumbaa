@@ -33,6 +33,9 @@ type Dependencies struct {
 	// LineageUC follows cache hits to the run that produced them (optional -
 	// nil limits the debug screen to the immediate cache source).
 	LineageUC *workflowapp.CacheLineageUseCase
+	// Pricer prices VMs at the cloud's list prices (optional - nil leaves
+	// the cost breakdown with Cromwell's figures alone).
+	Pricer ports.VMPricer
 
 	// UpdateChecker checks for newer releases (optional - nil disables it)
 	UpdateChecker ports.UpdateChecker

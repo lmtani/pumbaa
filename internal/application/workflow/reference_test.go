@@ -25,8 +25,8 @@ type stubFetcher struct {
 func (s *stubFetcher) GetRawMetadataWithOptions(context.Context, string, bool) ([]byte, error) {
 	return nil, errors.New("not used")
 }
-func (s *stubFetcher) GetWorkflowCost(context.Context, string) (float64, string, error) {
-	return 0, "", nil
+func (s *stubFetcher) GetWorkflowCost(context.Context, string) (domain.ServerCost, error) {
+	return domain.ServerCost{}, nil
 }
 func (s *stubFetcher) ParseMetadata([]byte) (*domain.Workflow, error) { return s.workflow, nil }
 func (s *stubFetcher) GetSubmittedInputs(_ context.Context, id string) (string, error) {

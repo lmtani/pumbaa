@@ -47,6 +47,11 @@ func (m Model) renderHeader() string {
 	if m.totalCost > 0 {
 		right += costBadgeStyle.Render(fmt.Sprintf("$%.4f", m.totalCost))
 	}
+	if m.listPriceTotal > 0 {
+		// Pumbaa's reading at list prices, shown when Cromwell's total is
+		// short of it (the cost modal says by what).
+		right += costBadgeStyle.Render(fmt.Sprintf("≈$%.4f", m.listPriceTotal))
+	}
 	if m.watchActive {
 		right += watchBadgeStyle.Render(fmt.Sprintf("⟳ WATCH %ds", int(watchInterval.Seconds())))
 	}
