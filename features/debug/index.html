@@ -739,6 +739,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Cost Breakdown">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#pumbaas-estimate-next-to-cromwells" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pumbaa's estimate, next to Cromwell's
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1745,6 +1762,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Cost Breakdown">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#pumbaas-estimate-next-to-cromwells" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pumbaa's estimate, next to Cromwell's
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2180,6 +2214,17 @@
 <li>Tasks are listed with their <strong>estimated cost</strong>, sorted by the most expensive first</li>
 <li>Costs are billed on <strong>VM lifetime</strong> (provisioning to teardown), not just task wall-clock time</li>
 <li><strong>Subworkflow costs are included by default</strong> — the modal fetches expanded metadata as needed</li>
+</ul>
+<h3 id="pumbaas-estimate-next-to-cromwells">Pumbaa's estimate, next to Cromwell's</h3>
+<p>Cromwell prices a VM by its cores and memory only, and only for the machine families it knows (N1, N2, N2D). A GPU is left out of its figure without a warning, and a task on any other family (<code>predefinedMachineType: g2-standard-8</code>, an E2, a C3...) gets no price at all, which makes the run's total come back as zero.</p>
+<p>When a run has either, the modal shows a second column and a second total: <strong>Pumbaa's estimate</strong> at Google Cloud's list prices. <strong>Pumbaa prices only GPUs and the machines Cromwell could not price.</strong> Everywhere else the estimate is Cromwell's own figure, taken as it is and not checked, plus the GPUs it left out and the machines it could not price, read from the machine type itself (a <code>g2-standard-8</code> is billed for its 32 GB and its L4, whatever <code>memory</code> the task asked for). Under the estimate the modal splits it this way, and a task whose figure is Cromwell's own reads <code>same</code> in the Pumbaa column; only the rows with a number of their own were priced by pumbaa. A run Cromwell priced whole looks as it always did.</p>
+<p>The header shows the estimate as <code>≈$</code>, next to Cromwell's total, without opening the modal: when Cromwell says it could not price some calls, the subworkflows are fetched in the background (the calls it gave up on are usually inside one) and priced. Until the estimate arrives, or when it cannot be had, Cromwell's total carries a <code>⚠</code>: it is known to be short (when Cromwell could not price a VM it answers a total of zero, shown as <code>$—</code>). The estimate carries a <code>⚠</code> too when it leaves part of the run out — a machine the price list could not price, or one Cromwell had no rate for and the task named no type — so a floor never reads as the run's cost; the modal lists what is missing and why. Two cases still wait for the modal to be opened: a run being watched (<span class="keys"><kbd class="key-w">W</kbd></span>), and a GPU attached to a machine Cromwell does price inside a subworkflow, which Cromwell reports no problem for.</p>
+<p>The details of a task name the machine type and the GPUs it asked for, say whether the attempt ran on a spot or an on-demand VM, and show its cost by both readings: Cromwell's rate, or that it had none, and Pumbaa's hourly list price with the GPU's part of it.</p>
+<ul>
+<li>It is an <strong>estimate at list prices</strong>: no committed-use or negotiated discounts, and no disks (Cromwell's figure has none either, so the two stay comparable). The billing export is the authority.</li>
+<li>Cromwell's own figure is not checked. One known gap in it: a task that names no machine type runs on an N1 custom machine, which Google bills about 5% above the predefined N1 rates Cromwell prices it at; the estimate carries that difference over.</li>
+<li>Only a machine type the task names can be priced. When the task names none, Cromwell sizes a custom machine and does not record which; such a task Cromwell could not price stays in resource-hours (<code>~</code>).</li>
+<li>Prices are read with your Google credentials (the ones used for <code>gs://</code> files) and kept in <code>~/.pumbaa/pricing.db</code>: the price list is downloaded once, about ten seconds, and reused for 30 days; a machine type is looked up once. The modal says how old the prices are, and what it could not price and why. What could not be priced is looked up again each time the modal is opened, so logging in (<code>gcloud auth application-default login</code>) while pumbaa runs is enough.</li>
 </ul>
 <div class="admonition tip">
 <p class="admonition-title">Where is my money going?</p>
