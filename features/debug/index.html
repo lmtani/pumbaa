@@ -720,6 +720,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#task-dependencies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task Dependencies
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#cost-breakdown" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1715,6 +1726,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#task-dependencies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task Dependencies
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#cost-breakdown" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1900,6 +1922,10 @@
 <tr>
 <td style="text-align: center;"><span class="keys"><kbd>]</kbd></span> / <span class="keys"><kbd>[</kbd></span></td>
 <td>Jump to next / previous failure</td>
+</tr>
+<tr>
+<td style="text-align: center;"><span class="keys"><kbd class="key-u">U</kbd></span></td>
+<td>Jump to what the selected task waited for (walks the critical path)</td>
 </tr>
 <tr>
 <td style="text-align: center;"><span class="keys"><kbd class="key-shift">Shift</kbd><span>+</span><kbd class="key-f">F</kbd></span></td>
@@ -2132,12 +2158,22 @@
 <li><strong>Running tasks</strong> are drawn up to now; a task with no recorded end in a run that is over (aborted, for one) stops where the run did</li>
 <li>The <strong>time axis</strong> stays at the top while you scroll, ticking on round times; midnight is labeled with the date, so a run crossing days reads unambiguously</li>
 <li><span class="keys"><kbd class="key-s">S</kbd></span> switches between <strong>execution order</strong> (by start) and <strong>longest first</strong> (within each level)</li>
+<li><span class="keys"><kbd class="key-c">C</kbd></span> highlights the <strong>critical path</strong> (see <a href="#task-dependencies">Task Dependencies</a>) and dims everything else</li>
 </ul>
 <p>Subworkflows not yet loaded in the tree are fetched in the background (one request for the expanded metadata), as the cost modal does. Offline (<code>--file</code>), the ones missing from the file are shown as <em>not loaded</em>: open the run with <code>--id</code>, or save its metadata with <code>expandSubWorkflows=true</code>.</p>
 <div class="admonition tip">
 <p class="admonition-title">Zooming in</p>
 <p>The workflow's timeline puts every level on the whole run's clock. Navigate to a subworkflow node and press <span class="keys"><kbd class="key-4">4</kbd></span> to see its timeline on its own, its span filling the axis.</p>
 </div>
+<h2 id="task-dependencies"><span class="twemoji"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19.5 17c-.14 0-.26 0-.39.04L17.5 13.8c.45-.45.75-1.09.75-1.8a2.5 2.5 0 0 0-2.5-2.5c-.14 0-.25 0-.4.04L13.74 6.3c.47-.46.76-1.09.76-1.8a2.5 2.5 0 0 0-5 0c0 .7.29 1.34.76 1.79L8.65 9.54c-.15-.04-.26-.04-.4-.04a2.5 2.5 0 0 0-2.5 2.5c0 .71.29 1.34.75 1.79l-1.61 3.25C4.76 17 4.64 17 4.5 17a2.5 2.5 0 0 0 0 5A2.5 2.5 0 0 0 7 19.5c0-.7-.29-1.34-.76-1.79l1.62-3.25c.14.04.26.04.39.04s.25 0 .38-.04l1.63 3.25c-.47.45-.76 1.09-.76 1.79a2.5 2.5 0 0 0 5 0A2.5 2.5 0 0 0 12 17c-.13 0-.26 0-.39.04L10 13.8c.45-.45.75-1.09.75-1.8 0-.7-.29-1.33-.75-1.79l1.61-3.25c.13.04.26.04.39.04s.26 0 .39-.04L14 10.21a2.5 2.5 0 0 0 1.75 4.29c.13 0 .25 0 .38-.04l1.63 3.25c-.47.45-.76 1.09-.76 1.79a2.5 2.5 0 0 0 5 0 2.5 2.5 0 0 0-2.5-2.5m-15 3.5c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1m8.5-1c0 .55-.45 1-1 1s-1-.45-1-1 .45-1 1-1 1 .45 1 1M7.25 12c0-.55.45-1 1-1s1 .45 1 1-.45 1-1 1-1-.45-1-1M11 4.5c0-.55.45-1 1-1s1 .45 1 1-.45 1-1 1-1-.45-1-1m3.75 7.5c0-.55.45-1 1-1s1 .45 1 1-.45 1-1 1-1-.45-1-1m4.75 8.5c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1"></path></svg></span> Task Dependencies</h2>
+<p>The tree shows how tasks depend on each other, inferred from the run itself: a task depends on another when one of its inputs is a file the other produced. No WDL is needed (the imported files are not in Cromwell's metadata anyway), and the links are exact — shard to shard, across subworkflow boundaries.</p>
+<ul>
+<li><strong>In the tree</strong>, selecting a task marks its relatives: <code>↑</code> on what it read from, <code>↓</code> on what read from it. A collapsed scatter or subworkflow hiding some shows how many (<code>↓2</code>).</li>
+<li><strong>In the details panel</strong>, <em>Dependencies</em> lists what the task waited on — the last one to end first, with how long the task took to start after it — and what it feeds. A long gap there is queueing or VM provisioning, not work.</li>
+<li><strong>On the workflow</strong> (and on a loaded subworkflow), <em>Critical path</em> lists the chain of tasks that set when it ended: each one was waiting for the previous. Making anything off this path faster does not end the run sooner.</li>
+<li><span class="keys"><kbd class="key-u">U</kbd></span> jumps to what the selected task waited for. On the workflow it jumps to the task that ended last, so pressing it again and again walks the critical path back from the end. Subworkflows on the way are loaded as needed.</li>
+</ul>
+<p>The links are as fine as what is loaded: a subworkflow not loaded yet counts as one step, and loading it (or opening the timeline, which fetches everything) refines them. Two limits: values that are not files (a sample name, a number) are not followed, and a task that has not started yet has no recorded inputs.</p>
 <h2 id="cost-breakdown"><span class="twemoji"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 15h2c0 1.08 1.37 2 3 2s3-.92 3-2c0-1.1-1.04-1.5-3.24-2.03C9.64 12.44 7 11.78 7 9c0-1.79 1.47-3.31 3.5-3.82V3h3v2.18C15.53 5.69 17 7.21 17 9h-2c0-1.08-1.37-2-3-2s-3 .92-3 2c0 1.1 1.04 1.5 3.24 2.03C14.36 11.56 17 12.22 17 15c0 1.79-1.47 3.31-3.5 3.82V21h-3v-2.18C8.47 18.31 7 16.79 7 15"></path></svg></span> Cost Breakdown</h2>
 <p>Press <span class="keys"><kbd>$</kbd></span> to open the per-task cost breakdown modal.</p>
 <ul>
