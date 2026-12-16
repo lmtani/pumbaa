@@ -78,11 +78,11 @@ type subworkflowResolver func(call workflow.Call) *WorkflowMetadata
 // is drawn up to now.
 func buildTimeline(wf *WorkflowMetadata, key string, resolve subworkflowResolver, by timelineSort, now time.Time) *timeline {
 	tl := &timeline{start: wf.Start, end: wf.End}
-	live := wf.End.IsZero() && !wf.IsTerminal()
-	if live && !tl.start.IsZero() {
+	clock := wf.Clock(now)
+	if clock.Live && !tl.start.IsZero() {
 		tl.end = now
 	}
-	b := timelineBuilder{resolve: resolve, now: now, live: live, finished: wf.End, tl: tl}
+	b := timelineBuilder{resolve: resolve, clock: clock, tl: tl}
 	tl.rows = b.rows([]timelineInstance{{wf: wf, key: key}})
 	for _, r := range tl.rows {
 		if tl.start.IsZero() || r.start.Before(tl.start) {
@@ -101,31 +101,12 @@ func buildTimeline(wf *WorkflowMetadata, key string, resolve subworkflowResolver
 
 type timelineBuilder struct {
 	resolve subworkflowResolver
-	now     time.Time
-	// live says the workflow the timeline shows is still going; finished is
-	// when it ended (zero while live, or when the server recorded no end).
-	live     bool
-	finished time.Time
-	tl       *timeline
-}
-
-// spanEnd is where the bar of an attempt ends. An attempt with no end is
-// drawn up to now only while it is running in a workflow that is still going,
-// the rule the domain follows for cost (windowHours). Any other one (aborted,
-// failed, or left Running by a workflow that is over) stops where the workflow
-// did: drawn up to now it would stretch the axis of a one-hour run to today
-// and squeeze the real bars into a corner.
-func (b timelineBuilder) spanEnd(a workflow.Call) time.Time {
-	if !a.End.IsZero() && !a.End.Before(a.Start) {
-		return a.End
-	}
-	if b.live && a.Status == workflow.StatusRunning {
-		return b.now
-	}
-	if b.finished.After(a.Start) {
-		return b.finished
-	}
-	return a.Start
+	// clock says where the bar of an attempt with no end stops: at now only
+	// while it runs in a workflow still going, else where the workflow did.
+	// Drawn up to now, one aborted call would stretch the axis of a one-hour
+	// run to today and squeeze the real bars into a corner.
+	clock workflow.RunClock
+	tl    *timeline
 }
 
 // timelineInstance is one run of a (sub)workflow whose calls make a level of
@@ -186,7 +167,7 @@ func (b timelineBuilder) row(callName string, executions map[shardKey][]workflow
 				continue
 			}
 			started = true
-			end := b.spanEnd(a)
+			end := b.clock.EndOf(&a)
 			lost := a.Attempt != final.Attempt
 			if lost {
 				row.retried++

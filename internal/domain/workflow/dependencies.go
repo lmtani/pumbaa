@@ -42,8 +42,8 @@ type Execution struct {
 // DependencyGraph is a run's executions and the data flow between them.
 type DependencyGraph struct {
 	Executions map[string]*Execution
-	// now anchors executions that have not ended.
-	now time.Time
+	// clock says when an execution that recorded no end is taken to have ended.
+	clock RunClock
 }
 
 // CriticalStep is one execution on a critical path.
@@ -80,7 +80,7 @@ func (w *Workflow) CalculateDependencies(lookup SubworkflowLookup) *DependencyGr
 
 func calculateDependencies(w *Workflow, lookup SubworkflowLookup, now time.Time) *DependencyGraph {
 	b := &dependencyBuilder{
-		graph:     &DependencyGraph{Executions: make(map[string]*Execution), now: now},
+		graph:     &DependencyGraph{Executions: make(map[string]*Execution), clock: w.Clock(now)},
 		lookup:    lookup,
 		producers: make(map[string][]string),
 		reads:     make(map[string]map[string]bool),
@@ -152,7 +152,9 @@ func (b *dependencyBuilder) subworkflowOf(call Call) *Workflow {
 
 // link turns shared paths into edges. When several executions report the same
 // output, the ones that also read it only passed it through: the edge goes to
-// the execution that made it.
+// the execution that made it. A path nobody made is a workflow input handed
+// along; then the ones that passed it on stand in, but only those that could
+// have: see handedOn.
 func (b *dependencyBuilder) link() {
 	up := make(map[string]map[string]bool)
 	for consumer, reads := range b.reads {
@@ -166,7 +168,7 @@ func (b *dependencyBuilder) link() {
 			}
 			if len(makers) == 0 {
 				for _, c := range candidates {
-					if c != consumer {
+					if c != consumer && b.handedOn(c, consumer) {
 						makers = append(makers, c)
 					}
 				}
@@ -205,6 +207,16 @@ func (b *dependencyBuilder) link() {
 	}
 }
 
+// handedOn reports whether an execution that only passed a path through can
+// have handed it to consumer: it must have ended by the time consumer started.
+// Without the clock, two executions passing the same input through would each
+// be the other's producer, a dependency neither can have and a cycle in the
+// graph.
+func (b *dependencyBuilder) handedOn(passer, consumer string) bool {
+	p, c := b.graph.Executions[passer].Call, b.graph.Executions[consumer].Call
+	return !p.End.IsZero() && !p.End.After(c.Start) && p.Start.Before(c.Start)
+}
+
 // collectPaths records every file path among the leaves of a call's inputs or
 // outputs. Other values (numbers, sample names) are left out: equal values do
 // not mean one was made from the other.
@@ -225,12 +237,10 @@ func collectPaths(v any, into map[string]bool) {
 	}
 }
 
-// EndOf is when an execution ended, or now when it has not.
+// EndOf is when an execution ended; see RunClock.EndOf for one that recorded
+// no end.
 func (g *DependencyGraph) EndOf(e *Execution) time.Time {
-	if e.Call.End.IsZero() {
-		return g.now
-	}
-	return e.Call.End
+	return g.clock.EndOf(e.Call)
 }
 
 // Gating returns the upstream execution key ended last — the one key was
@@ -245,8 +255,8 @@ func (g *DependencyGraph) Gating(key string) (upstream *Execution, wait time.Dur
 	return upstream, max(0, e.Call.Start.Sub(g.EndOf(upstream))), true
 }
 
-// LatestWithin returns the execution within scope that ended last (or is still
-// running), nil when scope holds none.
+// LatestWithin returns the execution within scope that ended last (one still
+// running ends now), nil when scope holds none.
 func (g *DependencyGraph) LatestWithin(scope string) *Execution {
 	var latest *Execution
 	for key, e := range g.Executions {

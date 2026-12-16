@@ -158,16 +158,27 @@ func (m Model) renderGlobalTimelineModal() string {
 	if m.timelineCritical {
 		order += " · critical path"
 	}
+	// The viewport's height counts one line for the title and one for the
+	// footer: neither may wrap, or the modal outgrows the terminal. The
+	// workflow's name gives way first, then whatever still does not fit.
+	width := m.timelineViewport.Width
+	order = " · " + order
+	name := common.TruncateWidth("Timeline: "+m.timelineTitle, max(width-lipgloss.Width(order), len("Timeline: ")+4))
 	title := lipgloss.JoinVertical(lipgloss.Left,
-		lipgloss.JoinHorizontal(lipgloss.Top,
-			modalTitleStyle.Render("Timeline: "+m.timelineTitle),
-			mutedStyle.Render(" · "+order)),
+		truncateLinesToWidth(lipgloss.JoinHorizontal(lipgloss.Top,
+			modalTitleStyle.Render(name),
+			mutedStyle.Render(order)), width),
 		"")
 	content := lipgloss.JoinVertical(lipgloss.Left,
 		truncateLinesToWidth(m.timelineHeader, m.timelineViewport.Width),
 		renderModalViewportContent(m.timelineViewport.View(), m.timelineViewport.Width, false, ""),
 	)
 	footer := m.modalFooterWithHints("↑↓ scroll", "PgUp/PgDn page", "s sort", "c critical path", "esc close")
+	if m.statusMessage != "" && lipgloss.Width(footer) > width {
+		// No room for both: the message is the news, the keys are not.
+		footer = temporaryStatusStyle.Render(m.statusMessage)
+	}
+	footer = truncateLinesToWidth(footer, width)
 	return m.renderStandardModal(title, content, footer)
 }
 
